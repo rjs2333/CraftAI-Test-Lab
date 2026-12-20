@@ -59,6 +59,8 @@ jobs:
           ea10f007edb78fc2bc889bd851473bab07a2b1881187ff7df012204f01500333  run/mods/ci-smoke.jar
           SUMS
       - name: Run upstream CI client fixture
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
         uses: headlesshq/mc-runtime-test@1b891c928eeadfcff3009fbb169b11e15bfd29b5
         with:
           mc: '1.21.1'
@@ -68,7 +70,7 @@ jobs:
           download-hmc: 'false'
           cache-mc: 'false'
           dummy-assets: 'false'
-          xvfb: 'false'
+          xvfb: 'true'
           headlessmc-command: '--jvm "-Djava.awt.headless=true -DMcRuntimeGameTest=false -Xmx9G"'
       - name: Require saved world and clean shutdown evidence
         run: python3 qa/headlessmc/verify_atm10_smoke.py run saved
