@@ -1,0 +1,32 @@
+name: ATM10 8.7 dedicated server smoke
+on:
+  workflow_dispatch:
+    inputs:
+      eula_accepted:
+        description: 'Run server; I have accepted the Minecraft Java EULA and authorize this test. False = archive audit ONLY.'
+        required: true
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: atm10-87-dedicated-server-smoke
+  cancel-in-progress: false
+jobs:
+  upstream-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate official archive, optionally boot twice
+        env:
+          ATM10_EULA_ACCEPTED: ${{ inputs.eula_accepted }}
+        run: |
+          ulimit -c 0
+          if [[ "$ATM10_EULA_ACCEPTED" == true ]]; then
+            python3 qa/atm10-server/atm10_smoke.py
+          else
+            python3 qa/atm10-server/atm10_smoke.py --audit
+          fi

@@ -15,7 +15,7 @@ def get(p, urls, digest, algo, size=None):
    q.replace(p);return p
   q.unlink(missing_ok=True)
  raise RuntimeError('Could not obtain an exact official source file; do not substitute mirrors or another version: '+p.name)
-pack=get(R/'archive/All-the-Mods-10-8.7.zip', ['https://'+h+'/files/10130/060/All-the-Mods-10-8.7.zip' for h in ('mediafilez.forgecdn.net','edge.forgecdn.net')], '3eaae2c40ba2305f6892761f01ea66866fdd193edc4611c187514e26b2d41cce','sha256',206514552)
+pack=get(R/'archive/All-the-Mods-10-8.7.zip', ['https://www.curseforge.com/api/v1/mods/925200/files/10130060/download','https://mediafilez.forgecdn.net/files/10130/60/All-the-Mods-10-8.7.zip'], '3eaae2c40ba2305f6892761f01ea66866fdd193edc4611c187514e26b2d41cce','sha256',206514552)
 installer=get(rt/(V+'-installer.jar'), ['https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/'+V+'-installer.jar'], '6e9da1f350ab34b303ebdec2d446389bd176632d84b61f7ba52eb5a80086c8ff','sha256',6992416)
 moj='467f556e32880aa59b8eb2d209e83d96202cf94a'
 mc=get(rt/'metadata/1.21.1.json', ['https://piston-meta.mojang.com/v1/packages/'+moj+'/1.21.1.json'], moj,'sha1')

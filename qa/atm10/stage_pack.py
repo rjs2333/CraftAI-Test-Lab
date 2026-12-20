@@ -63,7 +63,7 @@ def one(item):
     out.parent.mkdir(parents=True,exist_ok=True)
     p=out.with_name(out.name+'.download')
     i=v['fileID']
-    segment=f'/files/{i//1000}/{i%1000:03d}/{urllib.parse.quote(v["name"],safe="")}'
+    segment=f'/files/{i//1000}/{i%1000}/{urllib.parse.quote(v["name"],safe="")}'
     attempt_errors=[]
     for attempt in range(2):
         for host in ('mediafilez.forgecdn.net','edge.forgecdn.net'):
