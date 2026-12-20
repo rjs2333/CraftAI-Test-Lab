@@ -1,0 +1,55 @@
+diff --git a/qa/bag-gap/run-ci.sh b/qa/bag-gap/run-ci.sh
+index 58257d1..c1a708b 100644
+--- a/qa/bag-gap/run-ci.sh
++++ b/qa/bag-gap/run-ci.sh
+@@ -97,7 +97,7 @@ jvm="-Djava.awt.headless=true -Dcraftai.live.game=$game -Dcraftai.live.run=$run
+ verify=()
+ if [[ -n "${BOUND_CALL_FILE:-}" ]]; then
+   [[ "$BOUND_CALL_FILE" = /* && "$BOUND_CALL_FILE" != *[[:space:]]* ]]
+-  [[ "${BOUND_CALL_SHA:-}" =~ ^[0-9a-f]{64}$ && "${BOUND_CALL_ID:-}" =~ ^mockcall_[0-9a-f]{24}$ ]]
++  [[ "${BOUND_CALL_SHA:-}" =~ ^[0-9a-f]{64}$ && ( "${BOUND_CALL_ID:-}" =~ ^mockcall_[0-9a-f]{24}$ || "${BOUND_CALL_ID:-}" == "call_craftai_${GITHUB_RUN_ID:-}" ) ]]
+   [[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]{0,19}$ && "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
+   [[ "$GITHUB_REPOSITORY" == rjs2333/CraftAI || "$GITHUB_REPOSITORY" == rjs2333/CraftAI-Test-Lab ]]
+   test -n "${NATIVE_GAME_RESULT_FILE:-}"
+diff --git a/qa/bag-gap/src/craftai/bagtest/BoundCall.java b/qa/bag-gap/src/craftai/bagtest/BoundCall.java
+index 44d3284..7d6070d 100644
+--- a/qa/bag-gap/src/craftai/bagtest/BoundCall.java
++++ b/qa/bag-gap/src/craftai/bagtest/BoundCall.java
+@@ -28,9 +28,12 @@ record BoundCall(String id, String digest, String workflowRun) {
+         need(raw.length <= 5_000 && HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw)).equals(expected));
+         var root = JsonParser.parseString(new String(raw, StandardCharsets.US_ASCII)).getAsJsonObject();
+         keys(root, "version", "mode", "kind", "scope", "backend", "attempted_requests", "call");
+-        need(value(root, "version").equals("craftai/bag-gap-handoff/v1") && value(root, "mode").equals("mock-rehearsal")
+-                && value(root, "kind").equals("tool-call") && value(root, "backend").equals("mock-primary")
+-                && number(root, "attempted_requests") == 1);
++        String mode = value(root, "mode");
++        boolean primary = mode.equals("protected-primary-v1");
++        need(value(root, "version").equals("craftai/bag-gap-handoff/v1")
++                && (primary ? repo.equals("rjs2333/CraftAI-Test-Lab") && value(root, "backend").equals("primary")
++                            : mode.equals("mock-rehearsal") && value(root, "backend").equals("mock-primary"))
++                && value(root, "kind").equals("tool-call") && number(root, "attempted_requests") == 1);
+         var scope = root.getAsJsonObject("scope");
+         keys(scope, "run", "attempt", "repo", "commit");
+         need(value(scope, "run").equals(run) && number(scope, "attempt") == 1
+@@ -40,7 +43,7 @@ record BoundCall(String id, String digest, String workflowRun) {
+         var args = call.getAsJsonObject("arguments");
+         keys(args, "item", "target");
+         String id = value(call, "id");
+-        need(id.matches("mockcall_[0-9a-f]{24}") && value(call, "tool").equals("workshop.bag.gap")
++        need((primary ? id.equals("call_craftai_" + run) : id.matches("mockcall_[0-9a-f]{24}")) && value(call, "tool").equals("workshop.bag.gap")
+                 && value(args, "item").equals("minecraft:iron_ingot") && number(args, "target") == 32);
+         return new BoundCall(id, expected, run);
+     }
+diff --git a/qa/bag-gap/verify.py b/qa/bag-gap/verify.py
+index e9297c1..8b5adfd 100644
+--- a/qa/bag-gap/verify.py
++++ b/qa/bag-gap/verify.py
+@@ -146,7 +146,7 @@ if __name__ == "__main__":
+     arg = parser.parse_args()
+     bound = None
+     if arg.call_id or arg.tool_sha or arg.workflow_run:
+-        need(re.fullmatch(r"mockcall_[0-9a-f]{24}", arg.call_id or "") and
++        need((re.fullmatch(r"mockcall_[0-9a-f]{24}", arg.call_id or "") or arg.call_id == f"call_craftai_{arg.workflow_run}") and
+              re.fullmatch(r"[0-9a-f]{64}", arg.tool_sha or "") and
+              re.fullmatch(r"[1-9][0-9]{0,19}", arg.workflow_run or ""), "malformed capture binding")
+         bound = {"id":arg.call_id,"tool_sha256":arg.tool_sha,"workflow_run":arg.workflow_run}

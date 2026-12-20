@@ -1,0 +1,162 @@
+# Candidate only. Do not install/dispatch before competency, budget and secret-scope review.
+name: CraftAI protected primary two-turn native bag-gap
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Full reviewed Test-Lab commit (must equal actual main SHA)
+        required: true
+        type: string
+      budget_approved:
+        description: One run approved; same primary, at most two short requests, current budget checked
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+concurrency:
+  group: craftai-protected-primary-bag-gap
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Approve exact run in the empty proof environment
+    if: github.repository == 'rjs2333/CraftAI-Test-Lab' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.budget_approved && inputs.reviewed_commit == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    permissions: {}
+    environment: mineai-proof-approval
+    steps:
+      - name: Mark the platform approval gate complete
+        run: printf '%s\n' 'Proof approval gate complete; no provider request.'
+
+  first:
+    if: success() && needs.gate.result == 'success' && github.run_attempt == 1
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: mineai-test
+    outputs:
+      tool_sha: ${{ steps.commit_tool.outputs.tool_sha }}
+      runner_mark: ${{ steps.runner.outputs.mark }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Record first runner proof without credentials
+        id: runner
+        run: python3 -B qa/bag-gap-protected/runner-mark.py
+      - name: Verify sterile stdlib controls (no Key)
+        run: python3 -B qa/bag-gap-protected/test_offline.py
+      - name: Prepare bounded output outside checkout
+        run: install -d -m 0700 "$RUNNER_TEMP/bag-protected-tool-out"
+      - name: Primary chooses the tool, one authenticated request maximum
+        env:
+          # Variables are not a safe substitute: they may appear in Actions logs.
+          APPROVED_PRIMARY_URL: ${{ secrets.MINEAI_PROTECTED_BASE_URL }}
+          APPROVED_PRIMARY_MODEL: ${{ secrets.MINEAI_PROTECTED_MODEL }}
+          APPROVED_PRIMARY_KEY: ${{ secrets.MINEAI_API_KEY }}
+          OPERATOR_RUN_GRANT: ${{ secrets.MINEAI_PROTECTED_RUN_GRANT }}
+          OPERATOR_APPROVAL_GATE: ${{ needs.gate.result }}
+          APPROVED_REVIEWED_SHA: ${{ inputs.reviewed_commit }}
+          OPERATOR_BUDGET_APPROVED: ${{ inputs.budget_approved }}
+        run: timeout 42s python3 -B qa/bag-gap-protected/client.py issue --fence "$RUNNER_TEMP/bag-primary-first.once" --out "$RUNNER_TEMP/bag-protected-tool-out/call.json"
+      - name: Provide only the selected callable fields
+        id: commit_tool
+        run: |
+          digest=$(sha256sum "$RUNNER_TEMP/bag-protected-tool-out/call.json" | cut -d ' ' -f1)
+          printf 'tool_sha=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: primary-tool-${{ github.run_id }}
+          path: ${{ runner.temp }}/bag-protected-tool-out/call.json
+          if-no-files-found: error
+          retention-days: 1
+
+  middle:
+    if: success() && needs.gate.result == 'success' && github.run_attempt == 1
+    needs: [gate, first]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    # No environment/provider secret. Checkout and artifact actions use GitHub's own short-lived tokens.
+    outputs:
+      receipt_sha: ${{ steps.game.outputs.receipt_sha }}
+      runner_mark: ${{ steps.runner.outputs.mark }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: b062e57961988d081ca4fe832eeaefcde1a7e010
+          path: game-src
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: primary-tool-${{ github.run_id }}
+          path: ${{ runner.temp }}/bag-protected-tool-in
+      - name: Require game runner separate from first
+        id: runner
+        env:
+          PRIOR_RUNNER: ${{ needs.first.outputs.runner_mark }}
+        run: python3 -B qa/bag-gap-protected/runner-mark.py "$PRIOR_RUNNER"
+      - name: Prepare software graphics on the only game runner
+        shell: bash
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb xauth x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers
+      - name: Real isolated .267 game checks one read-only call; no local model answer
+        id: game
+        env:
+          TOOL_SHA: ${{ needs.first.outputs.tool_sha }}
+          OPERATOR_APPROVAL_GATE: ${{ needs.gate.result }}
+          APPROVED_REVIEWED_SHA: ${{ inputs.reviewed_commit }}
+        run: bash qa/bag-gap-protected/middle-ci.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: primary-game-observation-${{ github.run_id }}
+          path: ${{ runner.temp }}/bag-protected-receipt-out/receipt.json
+          if-no-files-found: error
+          retention-days: 1
+
+  last:
+    if: success() && needs.gate.result == 'success' && github.run_attempt == 1
+    needs: [gate, first, middle]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment: mineai-test
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: primary-tool-${{ github.run_id }}
+          path: ${{ runner.temp }}/bag-protected-tool-in
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: primary-game-observation-${{ github.run_id }}
+          path: ${{ runner.temp }}/bag-protected-receipt-in
+      - name: Require final runner separate from first and game
+        env:
+          FIRST_RUNNER: ${{ needs.first.outputs.runner_mark }}
+          GAME_RUNNER: ${{ needs.middle.outputs.runner_mark }}
+        run: python3 -B qa/bag-gap-protected/runner-mark.py "$FIRST_RUNNER" "$GAME_RUNNER"
+      - name: Primary uses the verified native result, one authenticated request maximum
+        env:
+          APPROVED_PRIMARY_URL: ${{ secrets.MINEAI_PROTECTED_BASE_URL }}
+          APPROVED_PRIMARY_MODEL: ${{ secrets.MINEAI_PROTECTED_MODEL }}
+          APPROVED_PRIMARY_KEY: ${{ secrets.MINEAI_API_KEY }}
+          OPERATOR_RUN_GRANT: ${{ secrets.MINEAI_PROTECTED_RUN_GRANT }}
+          OPERATOR_APPROVAL_GATE: ${{ needs.gate.result }}
+          APPROVED_REVIEWED_SHA: ${{ inputs.reviewed_commit }}
+          OPERATOR_BUDGET_APPROVED: ${{ inputs.budget_approved }}
+          TOOL_SHA: ${{ needs.first.outputs.tool_sha }}
+          RECEIPT_SHA: ${{ needs.middle.outputs.receipt_sha }}
+        run: >-
+          timeout 42s python3 -B qa/bag-gap-protected/client.py answer
+          --fence "$RUNNER_TEMP/bag-primary-last.once"
+          --tool "$RUNNER_TEMP/bag-protected-tool-in/call.json" --tool-sha "$TOOL_SHA"
+          --receipt "$RUNNER_TEMP/bag-protected-receipt-in/receipt.json" --receipt-sha "$RECEIPT_SHA"
