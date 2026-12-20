@@ -1,0 +1,48 @@
+name: ATM10 8.7 official client preflight (no game or login)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: atm10-87-official-preflight
+  cancel-in-progress: false
+jobs:
+  official-client-preflight:
+    # GitHub-hosted standard VM. A public repository gets 4 vCPU / 16 GB.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout text-only QA code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Provision isolated Java 21 and Xvfb
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install --no-install-recommends openjdk-21-jdk-headless xvfb xauth mesa-utils libgl1-mesa-dri libglx-mesa0
+          printf '%s\n' 'JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64' >> "$GITHUB_ENV"
+          printf '%s\n' '/usr/lib/jvm/java-21-openjdk-amd64/bin' >> "$GITHUB_PATH"
+          qa="$(mktemp -d "$RUNNER_TEMP/atm10-87.XXXXXXXX")"
+          chmod 700 "$qa"
+          printf 'ATM_QA_DIR=%s\n' "$qa" >> "$GITHUB_ENV"
+      - name: Gate 1 — runner capacity, Java and software GL
+        run: bash qa/atm10/prepare.sh preflight
+      - name: Gate 2 — pinned official modpack and 498 payload files
+        run: bash qa/atm10/prepare.sh pack
+      - name: Gate 3 — 115 runtime files and 3890 official assets
+        run: bash qa/atm10/prepare.sh runtime
+      - name: Gate 4 — NeoForge client processors and launch classpath
+        run: bash qa/atm10/prepare.sh prepared
+      - name: Publish only reviewed aggregate evidence
+        if: ${{ always() && env.ATM_QA_DIR != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: atm10-87-public-preflight-evidence
+          path: |
+            ${{ env.ATM_QA_DIR }}/public-proof/phases.ndjson
+            ${{ env.ATM_QA_DIR }}/public-proof/latest.json
+          if-no-files-found: warn
+          retention-days: 7
