@@ -1,0 +1,204 @@
+diff --git a/qa/mekanism/run-ci-normal.sh b/qa/mekanism/run-ci-normal.sh
+index 1dfffa5..c9d8ac2 100644
+--- a/qa/mekanism/run-ci-normal.sh
++++ b/qa/mekanism/run-ci-normal.sh
+@@ -8,7 +8,7 @@ test -x "${JAVA_HOME_21_X64:?missing Java 21}/bin/java"
+ test -x "${JAVA_HOME_25_X64:?missing Java 25}/bin/java"
+ command -v xvfb-run >/dev/null
+ mode="${CRAFTAI_LIVE_MODE:-normal}"
+-case "$mode" in normal|suite|recipe_pair|recipe_read_pair|recipe_learn_triad) ;; *) exit 2 ;; esac
++case "$mode" in normal|suite|recipe_pair|recipe_read_pair|recipe_learn_triad|recipe_locator_seam) ;; *) exit 2 ;; esac
+ export JAVA_HOME="$JAVA_HOME_21_X64"
+ export PATH="$JAVA_HOME/bin:$PATH"
+ export LIBGL_ALWAYS_SOFTWARE=1
+@@ -24,11 +24,13 @@ if [[ "$mode" == recipe_read_pair ]]; then
+   test ! -e "$read_out"
+   python3 -B qa/recipe-adaptation/native_capture.py ingress --calls "$read_calls" --sha "$read_parent"
+ fi
+-if [[ "$mode" == recipe_learn_triad ]]; then
++if [[ "$mode" == recipe_learn_triad || "$mode" == recipe_locator_seam ]]; then
+   learn_report="${CRAFTAI_LEARN_REPORT_FILE:?}"
+   [[ "$learn_report" == "$RUNNER_TEMP/"* ]]
+   test ! -e "$learn_report"
+-  read_parent=$(python3 -B qa/learning-efficiency/native_study.py scope)
++  proof_script=qa/learning-efficiency/native_study.py
++  [[ "$mode" != recipe_locator_seam ]] || proof_script=qa/learning-efficiency/locator_seam_capture.py
++  read_parent=$(python3 -B "$proof_script" scope)
+   [[ "$read_parent" =~ ^[0-9a-f]{64}$ ]]
+ fi
+ export HOME="$home"
+@@ -119,7 +121,7 @@ launch_case() {
+   test ! -e "$isolated_game/servers.dat"
+   run=$(python3 -c 'import secrets; print(secrets.token_hex(8))')
+   jvm="-Djava.awt.headless=true -Dcraftai.live.game=$isolated_game -Dcraftai.live.run=$run -Dcraftai.live.mode=$lane -Xmx3G"
+-  if [[ "$mode" == recipe_read_pair || "$mode" == recipe_learn_triad ]]; then
++  if [[ "$mode" == recipe_read_pair || "$mode" == recipe_learn_triad || "$mode" == recipe_locator_seam ]]; then
+     jvm+=" -Dcraftai.live.read.parent=$read_parent -Dcraftai.live.read.trace=true"
+     launch_env=(env -i HOME="$home" PATH="$PATH" JAVA_HOME="$JAVA_HOME" HMC_FILES_LOCATION="$HMC_FILES_LOCATION"
+                 LIBGL_ALWAYS_SOFTWARE=1 LANG=C.UTF-8 "GITHUB_ACTIONS=$GITHUB_ACTIONS")
+@@ -145,8 +147,8 @@ launch_case() {
+         printf 'recipe-read lane=%s case=%s phase=independent_receipt_rejected\n' "$slot" "$diagnostic_case" >&2
+         exit "$status"
+       fi
+-    elif [[ "$mode" == recipe_learn_triad ]]; then
+-      python3 -B qa/learning-efficiency/native_study.py capture --game "$isolated_game" --launch "$run" --out "$learn_report"
++    elif [[ "$mode" == recipe_learn_triad || "$mode" == recipe_locator_seam ]]; then
++      python3 -B "$proof_script" capture --game "$isolated_game" --launch "$run" --out "$learn_report"
+     else
+       python3 -B qa/mekanism/verify_save.py "$isolated_game" "$run" --mode "$lane"
+     fi
+@@ -156,7 +158,7 @@ launch_case() {
+       if [[ "$status" == 124 ]]; then diagnostic_outcome=timeout; else diagnostic_outcome=launcher_failed; fi
+       python3 -B qa/recipe-adaptation/read_bridge_diagnostics.py "$home/client-$lane.log" \
+         --slot "$slot" --case "$diagnostic_case" --outcome "$diagnostic_outcome" >&2 || true
+-    elif [[ "$mode" == recipe_learn_triad ]]; then
++    elif [[ "$mode" == recipe_learn_triad || "$mode" == recipe_locator_seam ]]; then
+       if [[ "$status" == 124 ]]; then diagnostic_outcome=timeout; else diagnostic_outcome=launcher_failed; fi
+       python3 -B qa/recipe-adaptation/read_bridge_diagnostics.py "$home/client-$lane.log" \
+         --slot a --case baseline --outcome "$diagnostic_outcome" >&2 || true
+diff --git a/qa/mekanism/src/craftai/live/LiveFixture.java b/qa/mekanism/src/craftai/live/LiveFixture.java
+index 17c4b86..b2ec127 100644
+--- a/qa/mekanism/src/craftai/live/LiveFixture.java
++++ b/qa/mekanism/src/craftai/live/LiveFixture.java
+@@ -18,6 +18,7 @@ import longlong.learning.MachineTrialEvidence;
+ import longlong.learning.SameMachineRecall;
+ import static longlong.learning.MachineTrialEvidence.*;
+ import longlong.worksite.Policy;
++import longlong.worksite.LocatorFixturePolicyProbe;
+ import mekanism.api.Action;
+ import mekanism.api.AutomationType;
+ import mekanism.api.recipes.ItemStackToItemStackRecipe;
+@@ -70,7 +71,8 @@ public final class LiveFixture {
+     private final String worldName = "craftai-learning-" + run;
+     private final String mode = System.getProperty("craftai.live.mode", "normal");
+     private final boolean suite = mode.equals("suite");
+-    private final boolean learnTriad = mode.equals("recipe_learn_triad");
++    private final boolean locatorSeam = mode.equals("recipe_locator_seam");
++    private final boolean learnTriad = mode.equals("recipe_learn_triad") || locatorSeam;
+     private final boolean readonlyRoute = mode.equals("recipe_read_base") || mode.equals("recipe_read_swap") || learnTriad;
+     private final boolean swap = mode.equals("recipe_swap") || mode.equals("recipe_read_swap");
+     private final boolean qualification = readonlyRoute || swap || mode.equals("recipe_base");
+@@ -121,6 +123,8 @@ public final class LiveFixture {
+     private boolean firstClientTick;
+     private boolean firstServerTick;
+     private int learningStage;
++    private Path locatorPolicy;
++    private long locatorReadSeq;
+     private final UUID worldInstance = UUID.randomUUID();
+
+     public LiveFixture() {
+@@ -295,6 +299,12 @@ public final class LiveFixture {
+                 UUID.randomUUID().toString(), new Policy.Cell(at.getX(), at.getY(), at.getZ()),
+                 BuiltInRegistries.BLOCK.getKey(block).toString(), UUID.randomUUID().toString(),
+                 body.getUUID().toString());
++        if (locatorSeam) {
++            locatorPolicy = s.getWorldPath(LevelResource.ROOT).resolve("serverconfig/worksite-observer.json");
++            Files.createDirectories(locatorPolicy.getParent());
++            writeLocatorPolicy(true);
++            demand(locatorAllowed(),"isolated Observer grant was not readable");
++        }
+         if (swap) {
+             resourceManager = s.getResourceManager();
+             effective = (ItemStackToItemStackRecipe) s.getRecipeManager().byKey(IRON_RECIPE).orElseThrow().value();
+@@ -352,7 +362,7 @@ public final class LiveFixture {
+                 new Definition(IRON_RECIPE.toString(), "mekanism:enriching", id(new ItemStack(discovered)), 1, PRODUCT, 2));
+         log("recipe", recipe);
+         if (learnTriad) {
+-            captureLearning(s,"cold",Items.IRON_ORE);
++            demand(captureLearning(s,"cold",Items.IRON_ORE),"cold observation refused");
+             learningStage=1;
+         } else if (readonlyRoute) {
+             // Every operation participant and the effective RecipeManager object were read above. No insertion,
+@@ -369,8 +379,14 @@ public final class LiveFixture {
+     }
+
+     private void advanceLearning(IntegratedServer s) throws Exception {
++        if (locatorSeam && learningStage==3) {
++            demand(!captureLearning(s,"denied",Items.IRON_NUGGET) && locatorReadSeq==3,
++                    "revoked fixture grant still reachable");
++            saveLearning(s);
++            return;
++        }
+         if (learningStage==1) {
+-            captureLearning(s,"warm",Items.IRON_ORE);
++            demand(captureLearning(s,"warm",Items.IRON_ORE),"warm observation refused");
+             reloadAt=level.getGameTime();
+             reload=overwrite(s,true);
+             learningStage=2;
+@@ -385,18 +401,52 @@ public final class LiveFixture {
+         resourceManager=s.getResourceManager();
+         epoch++;
+         readStage("reload_observed");
+-        captureLearning(s,"stale-warm",Items.IRON_NUGGET);
++        demand(captureLearning(s,"stale-warm",Items.IRON_NUGGET),"changed observation refused");
++        if (locatorSeam) {
++            writeLocatorPolicy(false);
++            learningStage=3; // Re-enter the SAME read path on a subsequent real server tick.
++            return;
++        }
++        saveLearning(s);
++    }
++
++    private void saveLearning(IntegratedServer s) throws Exception {
+         s.saveEverything(true,true,true);
+         log("learning_saved",Map.of("parent_sha256",boundRead,"world",worldName,"body",body.getUUID(),"stamp",stamp(),
+                 "insertions",0,"model_called",false));
+         close=true;
+     }
+
+-    private void captureLearning(IntegratedServer s,String stage,Item expected) throws Exception {
++    private void writeLocatorPolicy(boolean enabled) throws Exception {
++        var at=machine.getBlockPos();
++        Files.writeString(locatorPolicy,JSON.toJson(Map.of("isolated_fixture",true,"enabled",enabled,
++                "owner",fixtureActor.getUUID().toString(),"dimension",level.dimension().location().toString(),
++                "companions",List.of(body.getUUID().toString()),"radius",6,"sites",List.of(Map.of(
++                        "x",at.getX(),"y",at.getY(),"z",at.getZ(),"kind","station","block",scope.block())))),
++                enabled ? StandardOpenOption.CREATE_NEW : StandardOpenOption.TRUNCATE_EXISTING,StandardOpenOption.WRITE);
++    }
++
++    private boolean locatorAllowed() {
++        return LocatorFixturePolicyProbe.allows(body,machine.getBlockPos(),scope.block());
++    }
++
++    private boolean captureLearning(IntegratedServer s,String stage,Item expected) throws Exception {
++        if (locatorSeam) {
++            demand(s.isSameThread() && fixtureActor!=null && fixtureActor.serverLevel()==level
++                    && s.getPlayerList().getPlayer(fixtureActor.getUUID())==fixtureActor,
++                    "fixture owner or server-thread binding lost");
++            if (!locatorAllowed()) {
++                log("locator_read_denied",Map.of("stamp",stamp(),"last_read_seq",locatorReadSeq,"grant_epoch",2,
++                        "scope","observer_scoped_read_only","lookup_executed",false));
++                return false;
++            }
++        }
+         guard();
+-        demand(power()==Power.ON && slots.craftaiInput().getStack().isEmpty()
+-                && slots.craftaiOutput().getStack().isEmpty() && count("minecraft:iron_ore")==1
+-                && count("minecraft:iron_nugget")==1 && count(PRODUCT)==0,"learning station conditions drifted");
++        boolean powered=power()==Power.ON;
++        boolean outputClear=slots.craftaiOutput().getStack().isEmpty();
++        long ore=count("minecraft:iron_ore"), nugget=count("minecraft:iron_nugget");
++        demand(powered && slots.craftaiInput().getStack().isEmpty() && outputClear
++                && ore==1 && nugget==1 && count(PRODUCT)==0,"learning station conditions drifted");
+         var rows=new ArrayList<Map<String,Object>>();
+         for (Item input:List.of(Items.IRON_NUGGET,Items.IRON_ORE)) {
+             var stack=new ItemStack(input);
+@@ -415,9 +465,16 @@ public final class LiveFixture {
+             rows.add(Map.of("input_id",id(stack),"status","effective_exact","recipe_id",IRON_RECIPE.toString(),
+                             "consume",in,"yield",out,"output",PRODUCT));
+         }
+-        log("learn_capture",Map.of("arm",stage,"stamp",stamp(),"rows",rows,"powered",true,"output_clear",true,
+-                "stocks",Map.of("minecraft:iron_ore",1,"minecraft:iron_nugget",1)));
++        var observation=new java.util.HashMap<String,Object>(Map.of("arm",stage,"stamp",stamp(),"rows",rows,
++                "powered",powered,"output_clear",outputClear,"stocks",Map.of("minecraft:iron_ore",ore,"minecraft:iron_nugget",nugget)));
++        if (locatorSeam) {
++            // Number only AFTER the RecipeManager, BlockEntity and current inventory reads, on this server thread.
++            observation.put("locator",Map.of("owner",fixtureActor.getUUID(),"read_seq",++locatorReadSeq,"grant_epoch",1,
++                    "grant_scope","observer_scoped_read_only","source","integrated_server_current"));
++        }
++        log("learn_capture",observation);
+         readStage("current_recipe_observed");
++        return true;
+     }
+
+     private void setupRecipe(IntegratedServer s) throws Exception {
