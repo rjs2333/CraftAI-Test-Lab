@@ -1,0 +1,123 @@
+name: CraftAI native recipe read bridge (no Key)
+on:
+  push:
+    branches: [qa/craftai-recipe-live-read-rehearsal]
+    paths: ['.github/workflows/craftai-recipe-live-read-rehearsal.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  first:
+    if: >-
+      github.repository == 'rjs2333/CraftAI-Test-Lab' && github.event.created == false &&
+      github.event.before == 'aaa144e2d76855ffc65b9e119a266b67173678da' &&
+      github.event.forced == false && github.event.deleted == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      tool_sha: ${{ steps.calls.outputs.sha }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Deterministic target queries, no provider
+        id: calls
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/craftai-recipe-calls"
+          mkdir -m 0700 "$dir"
+          digest=$(python3 -B qa/recipe-adaptation/rehearse_candidate.py issue --out "$dir/calls.json")
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'sha=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: recipe-calls-${{ github.run_id }}
+          path: ${{ runner.temp }}/craftai-recipe-calls/calls.json
+          if-no-files-found: error
+          retention-days: 1
+
+  middle:
+    needs: first
+    if: success() && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    outputs:
+      receipt_sha: ${{ steps.capture.outputs.sha }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: 0c02b8ff1c2ef44e6169f21819f25d085b4c7f3f
+          path: pinned-game
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: recipe-calls-${{ github.run_id }}
+          path: ${{ runner.temp }}/craftai-recipe-calls
+      - name: Apply reviewed minimal read-only game fixture overlay
+        shell: bash
+        run: |
+          test "$(git -C pinned-game rev-parse HEAD)" = 0c02b8ff1c2ef44e6169f21819f25d085b4c7f3f
+          read=qa/recipe-adaptation
+          patch="$GITHUB_WORKSPACE/$read/game-read.patch"
+          git -C pinned-game apply --check "$patch"
+          git -C pinned-game apply "$patch"
+          mkdir -p "pinned-game/$read"
+          install -m 0600 "$read/"{admission,binding,native_capture,replay}.py "pinned-game/$read/"
+      - name: Prepare software graphics for the only game job
+        shell: bash
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb xauth x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers
+      - name: Read and independently verify two .267 snapshots without insertion or production
+        id: capture
+        shell: bash
+        working-directory: pinned-game
+        env:
+          CRAFTAI_LIVE_MODE: recipe_read_pair
+          CRAFTAI_RECIPE_CALLS_SHA: ${{ needs.first.outputs.tool_sha }}
+        run: |
+          mkdir -m 0700 "$RUNNER_TEMP/craftai-recipe-receipt"
+          export CRAFTAI_RECIPE_CALLS_FILE="$RUNNER_TEMP/craftai-recipe-calls/calls.json"
+          export CRAFTAI_RECIPE_RECEIPT_FILE="$RUNNER_TEMP/craftai-recipe-receipt/receipt.json"
+          bash qa/mekanism/run-ci-normal.sh
+          digest=$(sha256sum "$CRAFTAI_RECIPE_RECEIPT_FILE" | cut -d ' ' -f1)
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'sha=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: recipe-receipt-${{ github.run_id }}
+          path: ${{ runner.temp }}/craftai-recipe-receipt/receipt.json
+          if-no-files-found: error
+          retention-days: 1
+
+  last:
+    needs: [first, middle]
+    if: success() && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: recipe-calls-${{ github.run_id }}
+          path: ${{ runner.temp }}/craftai-recipe-calls
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: recipe-receipt-${{ github.run_id }}
+          path: ${{ runner.temp }}/craftai-recipe-receipt
+      - name: Deterministic choice checks the bound observation facts in each lane
+        shell: bash
+        env:
+          CALLS_SHA: ${{ needs.first.outputs.tool_sha }}
+          RECEIPT_SHA: ${{ needs.middle.outputs.receipt_sha }}
+        run: |
+          python3 -B qa/recipe-adaptation/rehearse_candidate.py answer \
+            --calls "$RUNNER_TEMP/craftai-recipe-calls/calls.json" --calls-sha "$CALLS_SHA" \
+            --receipt "$RUNNER_TEMP/craftai-recipe-receipt/receipt.json" --receipt-sha "$RECEIPT_SHA"
