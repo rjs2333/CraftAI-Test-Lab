@@ -1,0 +1,74 @@
+name: ATM10 8.7 HeadlessMC client smoke
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/atm10-87-headlessmc-smoke.yml'
+      - 'qa/headlessmc/verify_atm10_smoke.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: atm10-87-headlessmc-client-smoke
+  cancel-in-progress: false
+jobs:
+  neoforge-client:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Stage pinned official ATM10 client pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_21_X64:?Missing Java 21}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export ATM_QA_DIR="$(mktemp -d "$RUNNER_TEMP/atm10-pack.XXXXXXXX")"
+          bash qa/atm10/prepare.sh pack
+          test ! -e run
+          python3 - <<'PY'
+          import os, shutil
+          from pathlib import Path
+          root = Path(os.environ["ATM_QA_DIR"]) / "stock-game"
+          reserved = {"saves", "servers.dat", "logs", "crash-reports", "screenshots"}
+          shutil.copytree(root, "run", ignore=lambda name, files:
+                          reserved.intersection(files) if Path(name) == root else [])
+          PY
+          test ! -e run/saves
+          test ! -e run/servers.dat
+          python3 qa/headlessmc/verify_atm10_smoke.py run stage
+      - name: Prepare pinned upstream CI tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d run/mods
+          test ! -e run/mods/ci-smoke.jar
+          mkdir -p "$RUNNER_TEMP/headlessmc-home"
+          printf 'HOME=%s\n' "$RUNNER_TEMP/headlessmc-home" >> "$GITHUB_ENV"
+          printf 'JAVA_HOME=%s\n' "${JAVA_HOME_21_X64:?Missing Java 21}" >> "$GITHUB_ENV"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            https://github.com/headlesshq/headlessmc/releases/download/3.0.0-RC9/headlessmc.jar \
+            -o headlessmc.jar
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            https://github.com/headlesshq/mc-runtime-test-mod/releases/download/1.21.1-5.1.0/mc-runtime-test-1.21.1-neoforge-5.1.0.jar \
+            -o run/mods/ci-smoke.jar
+          sha256sum --strict --check <<'SUMS'
+          a343a7c51e48c566a5cd408bd0012ddf091ea105ecc31daff00af600d3a7218a  headlessmc.jar
+          ea10f007edb78fc2bc889bd851473bab07a2b1881187ff7df012204f01500333  run/mods/ci-smoke.jar
+          SUMS
+      - name: Run upstream CI client fixture
+        uses: headlesshq/mc-runtime-test@1b891c928eeadfcff3009fbb169b11e15bfd29b5
+        with:
+          mc: '1.21.1'
+          java: '21'
+          modloader: neoforge
+          mc-runtime-test: none
+          download-hmc: 'false'
+          cache-mc: 'false'
+          dummy-assets: 'false'
+          xvfb: 'false'
+          headlessmc-command: '--jvm "-Djava.awt.headless=true -DMcRuntimeGameTest=false -Xmx9G"'
+      - name: Require saved world and clean shutdown evidence
+        run: python3 qa/headlessmc/verify_atm10_smoke.py run saved
