@@ -1,0 +1,46 @@
+name: MineAI model endpoint probe
+on:
+  workflow_dispatch:
+    inputs:
+      run_live:
+        description: 'Send one bounded request using the configured test endpoint (false = no network)'
+        type: boolean
+        required: true
+        default: false
+      route:
+        description: Endpoint to test
+        type: choice
+        options: [primary, backup]
+        default: primary
+permissions:
+  contents: read
+concurrency:
+  group: mineai-model-endpoint-probe
+  cancel-in-progress: false
+jobs:
+  controls:
+    if: github.repository == 'rjs2333/CraftAI-Test-Lab' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: python3 -B qa/mineai-api/check.py --self-test
+  live:
+    if: inputs.run_live && github.repository == 'rjs2333/CraftAI-Test-Lab' && github.ref == 'refs/heads/main'
+    needs: controls
+    environment: mineai-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Send one short request and report only status
+        env:
+          CHECK_ROUTE: ${{ inputs.route }}
+          CHECK_URL: ${{ inputs.route == 'primary' && vars.MINEAI_API_BASE_URL || '' }}${{ inputs.route == 'backup' && vars.MINEAI_BACKUP_API_BASE_URL || '' }}
+          CHECK_MODEL: ${{ inputs.route == 'primary' && vars.MINEAI_MODEL || '' }}${{ inputs.route == 'backup' && vars.MINEAI_BACKUP_MODEL || '' }}
+          CHECK_KEY: ${{ inputs.route == 'primary' && secrets.MINEAI_API_KEY || '' }}${{ inputs.route == 'backup' && secrets.MINEAI_BACKUP_API_KEY || '' }}
+        run: timeout 40s python3 -B qa/mineai-api/check.py
