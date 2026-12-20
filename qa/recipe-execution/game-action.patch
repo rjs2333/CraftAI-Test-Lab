@@ -1,0 +1,527 @@
+diff --git a/qa/mekanism/run-ci-normal.sh b/qa/mekanism/run-ci-normal.sh
+index 0dfd987..83cb3f3 100644
+--- a/qa/mekanism/run-ci-normal.sh
++++ b/qa/mekanism/run-ci-normal.sh
+@@ -8,7 +8,7 @@ test -x "${JAVA_HOME_21_X64:?missing Java 21}/bin/java"
+ test -x "${JAVA_HOME_25_X64:?missing Java 25}/bin/java"
+ command -v xvfb-run >/dev/null
+ mode="${CRAFTAI_LIVE_MODE:-normal}"
+-case "$mode" in normal|suite|recipe_pair|recipe_read_pair) ;; *) exit 2 ;; esac
++case "$mode" in normal|suite|recipe_pair|recipe_read_pair|recipe_exec_swap|recipe_exec_swap_qa) ;; *) exit 2 ;; esac
+ export JAVA_HOME="$JAVA_HOME_21_X64"
+ export PATH="$JAVA_HOME/bin:$PATH"
+ export LIBGL_ALWAYS_SOFTWARE=1
+@@ -24,6 +24,28 @@ if [[ "$mode" == recipe_read_pair ]]; then
+   test ! -e "$read_out"
+   python3 -B qa/recipe-adaptation/native_capture.py ingress --calls "$read_calls" --sha "$read_parent"
+ fi
++if [[ "$mode" == recipe_exec_swap || "$mode" == recipe_exec_swap_qa ]]; then
++  action_plan="${CRAFTAI_EXEC_PLAN:?}"
++  action_sha="${CRAFTAI_EXEC_PLAN_SHA:?}"
++  action_launch="${CRAFTAI_EXEC_LAUNCH:?}"
++  action_ledger="${CRAFTAI_EXEC_LEDGER:?}"
++  [[ "$action_sha" =~ ^[0-9a-f]{64}$ && "$action_launch" =~ ^[0-9a-f]{16}$ ]]
++  [[ "$action_plan" == /* && "$action_ledger" == /* && "$action_plan" != *[[:space:]]* && "$action_ledger" != *[[:space:]]* ]]
++  test -f "$action_plan"; test -d "$action_ledger"
++  [[ "$(sha256sum "$action_plan" | cut -d' ' -f1)" == "$action_sha" ]]
++  for name in APPROVED_PRIMARY_KEY APPROVED_PRIMARY_URL APPROVED_PRIMARY_MODEL OPERATOR_RECIPE_RUN_GRANT MINEAI_API_KEY MINEAI_RECIPE_RUN_GRANT; do
++    if [[ -v "$name" ]]; then exit 2; fi
++  done
++  canonical_temp=$(cd "$RUNNER_TEMP" && pwd -P)
++  if [[ "$mode" == recipe_exec_swap_qa ]]; then
++    python3 -B qa/recipe-execution/qa_qualify.py ingress
++    action_scope="-Dcraftai.action.qa_root=$(dirname "$action_plan")"
++  else
++    [[ "$(realpath "$action_ledger")" != "$canonical_temp/"* && "$(realpath "$action_ledger")" != "$canonical_temp" ]]
++    [[ "$(realpath "$action_plan")" != "$canonical_temp/"* ]]
++    action_scope="-Dcraftai.action.runner_temp=$canonical_temp"
++  fi
++fi
+ export HOME="$home"
+ export HMC_FILES_LOCATION="$home/hmc"
+ game="$home/game"
+@@ -110,7 +132,7 @@ launch_case() {
+   local -a launch_env=()
+   test ! -e "$isolated_game/saves"
+   test ! -e "$isolated_game/servers.dat"
+-  run=$(python3 -c 'import secrets; print(secrets.token_hex(8))')
++  if [[ "$mode" == recipe_exec_swap || "$mode" == recipe_exec_swap_qa ]]; then run="$action_launch"; else run=$(python3 -c 'import secrets; print(secrets.token_hex(8))'); fi
+   jvm="-Djava.awt.headless=true -Dcraftai.live.game=$isolated_game -Dcraftai.live.run=$run -Dcraftai.live.mode=$lane -Xmx3G"
+   if [[ "$mode" == recipe_read_pair ]]; then
+     jvm+=" -Dcraftai.live.read.parent=$read_parent -Dcraftai.live.read.trace=true"
+@@ -120,6 +142,12 @@ launch_case() {
+     if [[ "$lane" == recipe_read_base ]]; then diagnostic_case=baseline; else diagnostic_case=changed; fi
+     printf 'recipe-read lane=%s case=%s phase=launcher_started\n' "$slot" "$diagnostic_case"
+   fi
++  if [[ "$mode" == recipe_exec_swap || "$mode" == recipe_exec_swap_qa ]]; then
++    jvm+=" -Dcraftai.action.plan=$action_plan -Dcraftai.action.plan_sha=$action_sha -Dcraftai.action.ledger=$action_ledger $action_scope"
++    launch_env=(env -i HOME="$home" PATH="$PATH" JAVA_HOME="$JAVA_HOME" HMC_FILES_LOCATION="$HMC_FILES_LOCATION"
++                LIBGL_ALWAYS_SOFTWARE=1 LANG=C.UTF-8 "GITHUB_ACTIONS=$GITHUB_ACTIONS")
++    [[ ! -v CI ]] || launch_env+=("CI=$CI")
++  fi
+   # Route matches upstream MC-Runtime-Test's Xvfb launch, but targets the pinned version file.
+   # No player credentials, account edits, server address, public port or hosted action token is used.
+   if "${launch_env[@]}" timeout 5m xvfb-run -a -s "-screen 0 960x600x24 +extension GLX +render -noreset" \
+@@ -136,6 +164,8 @@ launch_case() {
+         printf 'recipe-read lane=%s case=%s phase=independent_receipt_rejected\n' "$slot" "$diagnostic_case" >&2
+         exit "$status"
+       fi
++    elif [[ "$mode" == recipe_exec_swap || "$mode" == recipe_exec_swap_qa ]]; then
++      python3 -B qa/mekanism/verify_save.py "$isolated_game" "$run" --mode "$mode" --plan-sha "$action_sha" --ledger "$action_ledger"
+     else
+       python3 -B qa/mekanism/verify_save.py "$isolated_game" "$run" --mode "$lane"
+     fi
+diff --git a/qa/mekanism/src/craftai/live/LiveFixture.java b/qa/mekanism/src/craftai/live/LiveFixture.java
+index 18bdc51..925ac82 100644
+--- a/qa/mekanism/src/craftai/live/LiveFixture.java
++++ b/qa/mekanism/src/craftai/live/LiveFixture.java
+@@ -70,7 +70,9 @@ public final class LiveFixture {
+     private final String mode = System.getProperty("craftai.live.mode", "normal");
+     private final boolean suite = mode.equals("suite");
+     private final boolean readonlyRoute = mode.equals("recipe_read_base") || mode.equals("recipe_read_swap");
+-    private final boolean swap = mode.equals("recipe_swap") || mode.equals("recipe_read_swap");
++    private final boolean qualificationChoice = mode.equals("recipe_exec_swap_qa");
++    private final boolean executeChoice = mode.equals("recipe_exec_swap") || qualificationChoice;
++    private final boolean swap = mode.equals("recipe_swap") || mode.equals("recipe_read_swap") || executeChoice;
+     private final boolean qualification = readonlyRoute || swap || mode.equals("recipe_base");
+     private final String boundRead = System.getProperty("craftai.live.read.parent", "");
+     private final boolean readDiagnostics = Boolean.getBoolean("craftai.live.read.trace") || readonlyRoute || !boundRead.isEmpty();
+@@ -118,6 +120,9 @@ public final class LiveFixture {
+     private int recipeSlot;
+     private boolean firstClientTick;
+     private boolean firstServerTick;
++    private OneCycleGate.Plan executePlan;
++    private OneCycleGate.Fresh freshForAction;
++    private Path executeLedger;
+     private final UUID worldInstance = UUID.randomUUID();
+
+     public LiveFixture() {
+@@ -168,6 +173,26 @@ public final class LiveFixture {
+                         demand(existing.findAny().isEmpty(), "existing save; refuse test");
+                     }
+                 }
++                if (executeChoice) {
++                    Path offered=Path.of(System.getProperty("craftai.action.plan", ""));
++                    executeLedger=Path.of(System.getProperty("craftai.action.ledger", ""));
++                    demand(executeLedger.isAbsolute() && !executeLedger.startsWith(game)
++                            && executeLedger.equals(executeLedger.toRealPath()), "invalid_external_action_ledger");
++                    if (qualificationChoice) {
++                        Path qaBase=Path.of(System.getProperty("craftai.action.qa_root",""));
++                        demand(qaBase.isAbsolute() && qaBase.equals(qaBase.toRealPath()) && !qaBase.startsWith(game)
++                                && qaBase.getFileName().toString().matches("craftai-exec-proof-[1-9][0-9]{0,19}")
++                                && executeLedger.equals(qaBase.resolve("ledger")) && offered.equals(qaBase.resolve("plan")),
++                                "not_the_qualified_runner_ledger");
++                    } else {
++                        Path runnerTemp=Path.of(System.getProperty("craftai.action.runner_temp",""));
++                        demand(runnerTemp.isAbsolute() && runnerTemp.equals(runnerTemp.toRealPath())
++                                && !executeLedger.startsWith(runnerTemp) && !offered.startsWith(runnerTemp),
++                                "temporary_ledger_only_allowed_for_qualification");
++                    }
++                    executePlan=OneCycleGate.open(offered,System.getProperty("craftai.action.plan_sha", ""),qualificationChoice);
++                    demand(executePlan.launch().equals(run),"permit_is_for_another_launch");
++                }
+                 evidence = Files.createFile(game.resolve("craftai-live.jsonl"));
+                 var settings = new LevelSettings(worldName, GameType.SURVIVAL, false, Difficulty.PEACEFUL,
+                         false, new GameRules(), WorldDataConfiguration.DEFAULT);
+@@ -232,11 +257,23 @@ public final class LiveFixture {
+                 before = new Before(stamp(), slot(slots.craftaiInput().getStack()),
+                         slot(slots.craftaiOutput().getStack()), power(), Access.EXCLUSIVE);
+                 log("before", before);
++                if (executeChoice) freshForAction=OneCycleGate.reobserveAfterReopen(executePlan,currentActionView(server));
+             } else if (insert == null) {
+                 var inv = body.getInventory();
+                 var raw = inv.getItem(recipeSlot);
+                 demand(raw.is(recipeInput) && raw.getCount() == 1, "wrong staged input");
+                 var inputId = id(raw);
++                if (executeChoice) {
++                    demand(executePlan.input().equals(inputId),"fixture_cannot_substitute_selected_item");
++                    var atInsert=currentActionView(server);
++                    OneCycleGate.claim(executeLedger,executePlan,freshForAction,atInsert);
++                    log("action_authorized",Map.ofEntries(Map.entry("stamp",stamp()),Map.entry("source_proof",executePlan.source()),
++                            Map.entry("historical_observation",executePlan.oldObservation()),Map.entry("fresh_observation",freshForAction.id()),
++                            Map.entry("input_id",executePlan.input()),Map.entry("machine_ref",executePlan.machine()),Map.entry("action",executePlan.action()),
++                            Map.entry("plan_sha",executePlan.digest()),Map.entry("executor","deterministic_fixture"),
++                            Map.entry("stock_before",freshForAction.view().inventory()),Map.entry("dust_before",freshForAction.view().dust()),
++                            Map.entry("stock_at_insert",atInsert.inventory()),Map.entry("dust_at_insert",atInsert.dust())));
++                }
+                 var left = slots.craftaiInput().insertItem(raw.copy(), Action.EXECUTE, AutomationType.MANUAL);
+                 demand(left.isEmpty(), "native insertion refused");
+                 inv.removeItem(recipeSlot, 1);
+@@ -334,8 +371,16 @@ public final class LiveFixture {
+         demand(power() == Power.ON && slots.craftaiInput().getStack().isEmpty()
+                 && slots.craftaiOutput().getStack().isEmpty() && count("minecraft:iron_ore") == 1
+                 && count("minecraft:iron_nugget") == 1, "route station is not identical and ready");
+-        recipeInput = discovered;
+-        recipeSlot = swap ? 1 : 0;
++        if (executeChoice) {
++            // Execution choice comes exclusively from the proven external selection, never from the recipe just found.
++            recipeInput = BuiltInRegistries.ITEM.get(ResourceLocation.parse(executePlan.input()));
++            recipeSlot = body.getInventory().getItem(0).is(recipeInput) ? 0 : 1;
++            demand(recipeInput == discovered && body.getInventory().getItem(recipeSlot).is(recipeInput),
++                    "fixture_cannot_substitute_selected_item");
++        } else {
++            recipeInput = discovered;
++            recipeSlot = swap ? 1 : 0;
++        }
+         resourceManager = s.getResourceManager();
+         log("route_read", Map.of("stamp", stamp(), "rows", rows, "powered", true, "output_clear", true,
+                 "stocks", Map.of("minecraft:iron_ore", 1, "minecraft:iron_nugget", 1)));
+@@ -356,6 +401,23 @@ public final class LiveFixture {
+         }
+     }
+
++    private OneCycleGate.View currentActionView(IntegratedServer s) {
++        guard();
++        // Re-evaluate the actual RecipeManager for the exact selected item at both capture and claim ticks.
++        var selected = new ItemStack(recipeInput);
++        var rows = s.getRecipeManager().getRecipesFor(MekanismRecipeType.ENRICHING.getRecipeType(),
++                new SingleRecipeInput(selected),level).stream()
++                .filter(r -> PRODUCT.equals(id(r.value().getOutput(selected)))).toList();
++        demand(rows.size()==1 && rows.getFirst().value()==effective && rows.getFirst().id().equals(IRON_RECIPE),
++                "effective_recipe_no_longer_matches_selection");
++        var output = rows.getFirst().value().getOutput(selected);
++        int consume = Math.toIntExact(rows.getFirst().value().getInput().getNeededAmount(selected));
++        var def = new OneCycleGate.Definition(rows.getFirst().id().toString(),id(selected),consume,id(output),output.getCount());
++        var live = new OneCycleGate.Identity(run,scope.world(),scope.instance(),scope.recipient(),scope.block(),Math.toIntExact(epoch));
++        return new OneCycleGate.View(live,level.getGameTime(),def,power()==Power.ON,slots.craftaiInput().getStack().isEmpty(),
++                slots.craftaiOutput().getStack().isEmpty(),Math.toIntExact(count(id(selected))),Math.toIntExact(count(PRODUCT)));
++    }
++
+     private void setupRecipe(IntegratedServer s) throws Exception {
+         demand(body.getInventory().getItem(0).isEmpty() && count(PRODUCT) == 0 && count("minecraft:iron_ore") == 0,
+                 "stale material or product before new case");
+diff --git a/qa/mekanism/src/craftai/live/OneCycleGate.java b/qa/mekanism/src/craftai/live/OneCycleGate.java
+new file mode 100644
+index 0000000..241db06
+--- /dev/null
++++ b/qa/mekanism/src/craftai/live/OneCycleGate.java
+@@ -0,0 +1,132 @@
++package craftai.live;
++
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.nio.channels.FileChannel;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.FileAlreadyExistsException;
++import java.nio.file.Files;
++import java.nio.file.LinkOption;
++import java.nio.file.Path;
++import java.nio.file.StandardOpenOption;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
++import java.util.HashMap;
++import java.util.HexFormat;
++import java.util.List;
++import java.util.Set;
++
++/** QA-only gate. No Minecraft dependency; the fixture supplies same-thread live observations. */
++public final class OneCycleGate {
++    public static final String SOURCE_PROOF = "bccfa264618b74c69a2d85fc8af6f1ba8fd846284f1d2dfe4b70c4fea489e288";
++    public static final String MODEL_OBSERVATION = "obs_155dc07f9fa21b968d6e1d2f";
++    public static final String MACHINE_REF = "enrichment_bench";
++    public static final String MACHINE_TYPE = "mekanism:enrichment_chamber";
++    public static final String RECIPE = "mekanism:processing/iron/dust/from_ore";
++    public static final String SELECTION = "minecraft:iron_nugget";
++    public static final String PRODUCT = "mekanism:dust_iron";
++    private static final int FRESH_TICKS = 8;
++    private static final Set<String> FIELDS = Set.of("kind", "source_proof", "action", "machine_ref", "input_id",
++            "historical_observation", "target_launch", "permit_id");
++
++    private OneCycleGate() {}
++    public record Plan(String source, String action, String machine, String input, String oldObservation,
++                       String launch, String permit, String digest, boolean qualification) {}
++    public record Definition(String id,String input,int consume,String output,int units) {}
++    public record Identity(String launch,String world,String instance,String recipient,String machine,int generation) {}
++    public record View(Identity identity,long tick,Definition recipe,boolean powered,boolean inputEmpty,
++                       boolean outputEmpty,int inventory,int dust) {}
++    public record Fresh(String id,View view) {}
++
++    private static void need(boolean yes,String reason) {
++        if (!yes) throw new IllegalStateException(reason);
++    }
++
++    private static String digest(byte[] data) {
++        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data)); }
++        catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException("sha256_unavailable"); }
++    }
++
++    private static String digest(String data) { return digest(data.getBytes(StandardCharsets.US_ASCII)); }
++    private static boolean hex(String value,int n) { return value!=null && value.matches("[a-f0-9]{"+n+"}"); }
++
++    public static Plan open(Path path,String expectedDigest) throws IOException {
++        return open(path,expectedDigest,false);
++    }
++
++    public static Plan open(Path path,String expectedDigest,boolean qualification) throws IOException {
++        need(path.isAbsolute() && path.equals(path.toRealPath())
++                && Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS) && Files.size(path)<=2048,"invalid_action_plan_path");
++        var bytes=Files.readAllBytes(path);
++        need(bytes.length<=2048 && hex(expectedDigest,64) && digest(bytes).equals(expectedDigest),"bad_action_plan_digest");
++        var fields=new HashMap<String,String>();
++        for (String line:new String(bytes,StandardCharsets.US_ASCII).split("\n")) {
++            var pair=line.split("=",2);
++            need(pair.length==2 && pair[1].matches("[a-z0-9_:/.-]{1,96}")
++                    && FIELDS.contains(pair[0]) && fields.putIfAbsent(pair[0],pair[1])==null,"bad_action_plan_fields");
++        }
++        String requiredKind=qualification ? "isolated-qualification-only-v1" : "authorized-fixture-selection-replay-v1";
++        need(fields.keySet().equals(FIELDS) && fields.get("kind").equals(requiredKind),
++                "bad_action_plan_fields");
++        var plan=new Plan(fields.get("source_proof"),fields.get("action"),fields.get("machine_ref"),fields.get("input_id"),
++                fields.get("historical_observation"),fields.get("target_launch"),fields.get("permit_id"),expectedDigest,qualification);
++        allowedPlan(plan);
++        return plan;
++    }
++
++    private static void allowedPlan(Plan plan) {
++        need(plan!=null && SOURCE_PROOF.equals(plan.source()) && "produce_once".equals(plan.action())
++                && MACHINE_REF.equals(plan.machine()) && SELECTION.equals(plan.input())
++                && MODEL_OBSERVATION.equals(plan.oldObservation()) && hex(plan.launch(),16) && hex(plan.permit(),32)
++                && hex(plan.digest(),64),"historical_selection_or_permission_rejected");
++    }
++
++    private static Definition allowed(Plan plan) { return new Definition(RECIPE,plan.input(),1,PRODUCT,2); }
++
++    private static String key(View a) {
++        var x=a.identity(); var r=a.recipe();
++        return String.join("\n",List.of(x.launch(),x.world(),x.instance(),x.recipient(),x.machine(),""+x.generation(),
++                r.id(),r.input(),""+r.consume(),r.output(),""+r.units(),""+a.powered(),""+a.inputEmpty(),
++                ""+a.outputEmpty(),""+a.inventory(),""+a.dust()));
++    }
++
++    private static void ready(Plan plan,View now) {
++        allowedPlan(plan);
++        need(now!=null && now.identity()!=null && now.tick()>0,"missing_live_observation");
++        var id=now.identity();
++        need(plan.launch().equals(id.launch()) && MACHINE_TYPE.equals(id.machine()) && id.generation()==1
++                && uuid(id.world()) && uuid(id.instance()) && uuid(id.recipient()),"wrong_current_world_machine_or_recipient");
++        need(allowed(plan).equals(now.recipe()),"effective_recipe_changed_or_wrong_item");
++        need(now.powered() && now.inputEmpty() && now.outputEmpty() && now.inventory()==1 && now.dust()==0,
++                "unready_power_slots_or_inventory");
++    }
++
++    private static boolean uuid(String s) {
++        return s!=null && s.matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}");
++    }
++
++    public static Fresh reobserveAfterReopen(Plan plan,View now) {
++        ready(plan,now);
++        String fresh="runobs_"+digest("new-native-view/v1\n"+plan.digest()+"\n"+key(now)+"\n"+now.tick());
++        return new Fresh(fresh,now);
++    }
++
++    /** Claim before any inventory/machine write. Never delete or retry a claim, even if the write outcome is unknown. */
++    public static void claim(Path ledger,Plan plan,Fresh fresh,View now) throws IOException {
++        ready(plan,now);
++        need(fresh!=null && fresh.equals(reobserveAfterReopen(plan,fresh.view())),"old_or_untrusted_observation");
++        need(now.tick()>=fresh.view().tick() && now.tick()-fresh.view().tick()<=FRESH_TICKS
++                && key(now).equals(key(fresh.view())),"live_observation_changed_or_expired");
++        need(ledger.isAbsolute() && ledger.equals(ledger.toRealPath())
++                && Files.isDirectory(ledger,LinkOption.NOFOLLOW_LINKS),"invalid_one_shot_ledger");
++        // Bind to the specific historic decision, not to a replaceable new permit or launch identifier.
++        var mark=ledger.resolve("recipe-once-"+digest(plan.source()+"\n"+plan.oldObservation())+".claimed");
++        try (var channel=FileChannel.open(mark,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)) {
++            var data=ByteBuffer.wrap((plan.digest()+"\n"+fresh.id()+"\n").getBytes(StandardCharsets.US_ASCII));
++            while(data.hasRemaining()) channel.write(data);
++            channel.force(true);
++        } catch (FileAlreadyExistsException duplicate) {
++            throw new IllegalStateException("prior_attempt_already_claimed");
++        }
++    }
++}
+diff --git a/qa/mekanism/verify_save.py b/qa/mekanism/verify_save.py
+index c6e606f..d614073 100644
+--- a/qa/mekanism/verify_save.py
++++ b/qa/mekanism/verify_save.py
+@@ -11,9 +11,38 @@ import os
+ from pathlib import Path
+ import re
+ import struct
++import sys
+ import uuid
+
+ LIMIT = 16 * 1024 * 1024
++EXEC_MODES = frozenset(("recipe_exec_swap", "recipe_exec_swap_qa"))
++EXEC_PHASES = frozenset(("arguments", "receipt", "ledger", "native_nbt", "interrupted"))
++
++
++class ExecVerificationFailure(ValueError):
++    """Only a constant verifier phase may leave the execution fixture CLI."""
++    def __init__(self, phase):
++        self.phase = phase if phase in EXEC_PHASES else "receipt"
++        super().__init__(self.phase)
++
++
++def execution_stage(phase, fn, *args):
++    try:
++        return fn(*args)
++    except ExecVerificationFailure:
++        raise
++    except Exception:
++        raise ExecVerificationFailure(phase) from None
++
++
++def report_execution_failure(phase):
++    print(json.dumps({"result":"rejected", "phase":phase if phase in EXEC_PHASES else "receipt"}),file=sys.stderr)
++
++
++class ExecutionArgumentParser(argparse.ArgumentParser):
++    def error(self, _message):
++        report_execution_failure("arguments")
++        self.exit(2)
+
+
+ def need(ok, why):
+@@ -168,8 +197,71 @@ def verify_route_binding(lines, product, consumed, retained):
+          "machine input is not the independently observed choice")
+
+
+-def verify(game, run, mode="normal"):
+-    need(re.fullmatch(r"[0-9a-f]{16}", run) is not None and mode in ("normal", "suite", "recipe_base", "recipe_swap"), "unexpected test run")
++def verify_once_ledger(ledger,proof,old,plan_sha,fresh):
++    need(ledger is not None and ledger.is_absolute() and ledger.resolve(strict=True)==ledger
++         and ledger.is_dir() and not ledger.is_symlink(),"external ledger not independently available")
++    claim=ledger/("recipe-once-"+hashlib.sha256(f"{proof}\n{old}".encode("ascii")).hexdigest()+".claimed")
++    need(sorted(p.name for p in ledger.iterdir())==[claim.name] and claim.is_file() and not claim.is_symlink(),
++         "not exactly one external atomic claim")
++    with os.fdopen(os.open(claim,os.O_RDONLY|os.O_NOFOLLOW),"rb") as f:
++        need(f.read(256)==f"{plan_sha}\n{fresh}\n".encode("ascii"),"external claim does not bind plan and fresh observation")
++
++
++def verify_once_receipt(lines,plan_sha,ledger):
++    need(type(plan_sha) is str and re.fullmatch(r"[0-9a-f]{64}",plan_sha)
++         and [line["type"] for line in lines] == ["launch","route_read","recipe","before","action_authorized",
++                                                   "insert","after","delivery","decision","saved"],
++         "missing exactly one authorized and completed action trace")
++    action=lines[4]["receipt"]
++    old="obs_155dc07f9fa21b968d6e1d2f"
++    proof="bccfa264618b74c69a2d85fc8af6f1ba8fd846284f1d2dfe4b70c4fea489e288"
++    route,recipe,before,insert=(lines[n]["receipt"] for n in (1,2,3,5))
++    rs,bs,ins=(x["stamp"] for x in (recipe,before,insert))
++    scope=bs["scope"]
++    tick,put=bs["tick"],ins["tick"]
++    need(type(tick) is int and type(put) is int and 0<tick<put<=tick+8 and route["stamp"]==rs
++         and scope==rs["scope"]==ins["scope"] and bs["recipeEpoch"]==rs["recipeEpoch"]==ins["recipeEpoch"]==1,
++         "native scope, reload epoch or claim window changed")
++    slots=(before["input"],before["output"])
++    need(before["power"]=="ON" and before["access"]=="EXCLUSIVE" and route["powered"] is True and route["output_clear"] is True
++         and all(x["count"]==0 and x.get("item") is None for x in slots),
++         "unready independent before view")
++    stock=route["stocks"]["minecraft:iron_nugget"]
++    need(type(stock) is int and stock==1, "unexpected staged material")
++    d=recipe["definition"]
++    need(type(d["consume"]) is int and type(d["produce"]) is int and d["consume"]==1 and d["produce"]==2,
++         "unexpected effective output")
++    key="\n".join(map(str,(scope["launch"],scope["world"],scope["instance"],scope["recipient"],scope["block"],
++          bs["recipeEpoch"],d["id"],d["input"],d["consume"],d["output"],d["produce"],"true","true","true",stock,0)))
++    fresh="runobs_"+hashlib.sha256(f"new-native-view/v1\n{plan_sha}\n{key}\n{tick}".encode("ascii")).hexdigest()
++    expected={"stamp":ins,"source_proof":proof,
++              "historical_observation":old,"fresh_observation":fresh,
++              "input_id":"minecraft:iron_nugget","machine_ref":"enrichment_bench","action":"produce_once",
++              "plan_sha":plan_sha,"executor":"deterministic_fixture","stock_before":stock,"dust_before":0,
++              "stock_at_insert":stock,"dust_at_insert":0}
++    need(action==expected and all(type(action[k]) is int for k in ("stock_before","dust_before","stock_at_insert","dust_at_insert")),
++         "unauthorized, stale or unmatched production action")
++    execution_stage("ledger",verify_once_ledger,ledger,proof,old,plan_sha,fresh)
++    return lines[:4]+lines[5:]
++
++
++def verified_world(game,expected_world):
++    need([p.name for p in (game / "saves").iterdir()] == [expected_world], "not exactly one new test save")
++    world = game / "saves" / expected_world
++    need(not_locked(world / "session.lock"), "native world still active")
++    return world
++
++
++def verified_stocks(world,saved,product,consumed,retained):
++    body = uuid.UUID(saved["body"])
++    counted = {i:saved_counts(world,body,i) for i in (product,consumed,retained)}
++    need(counted == {product:2,consumed:0,retained:1}, "saved product or exact material movement unverified")
++    return counted
++
++
++def verify(game,run,mode="normal",plan_sha=None,ledger=None):
++    execute=mode in EXEC_MODES
++    need(re.fullmatch(r"[0-9a-f]{16}",run) is not None and (mode in ("normal","suite","recipe_base","recipe_swap") or execute),"unexpected test run")
+     path = game / "craftai-live.jsonl"
+     need(path.is_file() and not path.is_symlink() and path.stat().st_size < 50_000, "missing bounded evidence")
+     lines = [json.loads(line, object_pairs_hook=unique_json) for line in path.read_text().splitlines()]
+@@ -236,7 +328,8 @@ def verify(game, run, mode="normal"):
+     expected_world = "craftai-learning-" + run
+     need(lines and lines[0] == {"type":"launch", "receipt":{"version":"21.1.267", "id":run, "world":expected_world}},
+          "wrong exact launch")
+-    need([p.name for p in (game / "saves").iterdir()] == [expected_world], "not exactly one new test save")
++    expected_world_dir = (execution_stage("native_nbt",verified_world,game,expected_world)
++                          if execute else verified_world(game,expected_world))
+     product = "mekanism:dust_iron"
+     checks = {
+         "BASELINE": ("RECONCILED", "NO_PRIOR", 2),
+@@ -244,20 +337,25 @@ def verify(game, run, mode="normal"):
+         "UNPOWERED": ("UNPOWERED", "SAME", 0),
+         "FOREIGN_TRANSFER": ("EXTERNAL_TRANSFER", "SAME", 3),
+     }
+-    expected_world_dir = game / "saves" / expected_world
+-    need(not_locked(expected_world_dir / "session.lock"), "native world still active")
+-    if mode in ("recipe_base", "recipe_swap"):
++    if mode in ("recipe_base", "recipe_swap") or execute:
+         # Qualifier only, never used as a model answer or placed in the model-facing receipt.
+         ore, nugget = "minecraft:iron_ore", "minecraft:iron_nugget"
+-        swap = mode == "recipe_swap"
++        swap = mode != "recipe_base"
++        action_count=len(lines)
++        if execute:
++            lines=verify_once_receipt(lines,plan_sha,ledger)
+         consumed, retained = (nugget,ore) if swap else (ore,nugget)
+         verify_route_binding(lines,product,consumed,retained)
+         saved, *_ = verify_case(lines[2:], run, product, checks["BASELINE"], int(swap), input_id=consumed, yields=2)
+-        body = uuid.UUID(saved["body"])
+-        counted = {i:saved_counts(expected_world_dir,body,i) for i in (product,consumed,retained)}
+-        need(counted == {product:2,consumed:0,retained:1}, "saved product or exact material movement unverified")
++        counted = (execution_stage("native_nbt",verified_stocks,expected_world_dir,saved,product,consumed,retained)
++                   if execute else verified_stocks(expected_world_dir,saved,product,consumed,retained))
+         evidence = {"native_completion":True,"independent_same_companion_save":True,"saved_counts":counted,
+                     "current_matching_input":consumed,"nonmatching_input":retained}
++        if execute:
++            evidence|={"verified_stage_receipts":action_count,"executed_single_action":True,
++                       "model_selection_replayed":True,"executor":"deterministic_fixture",
++                       "model_authored_production_action":False,"new_isolated_world":True,"external_claim_verified":True,
++                       "dedup_scope":"same_isolated_runner_only" if mode=="recipe_exec_swap_qa" else "trusted_external_ledger"}
+     elif mode == "normal":
+         saved, *_ = verify_case(lines[1:], run, product, checks["BASELINE"], 0)
+         count = saved_counts(expected_world_dir, uuid.UUID(saved["body"]), product)
+@@ -323,10 +421,31 @@ def verify(game, run, mode="normal"):
+             "private_receipts_sha256":hashlib.sha256(path.read_bytes()).hexdigest(), **evidence}
+
+
+-if __name__ == "__main__":
+-    parser = argparse.ArgumentParser(description=__doc__)
++def main(argv=None):
++    argv=sys.argv[1:] if argv is None else argv
++    execution_cli=any(token in EXEC_MODES or token.startswith("--mode=") and token[7:] in EXEC_MODES for token in argv)
++    parser=(ExecutionArgumentParser if execution_cli else argparse.ArgumentParser)(description=__doc__)
+     parser.add_argument("game", type=Path)
+     parser.add_argument("run")
+-    parser.add_argument("--mode", choices=("normal", "suite", "recipe_base", "recipe_swap"), default="normal")
+-    args = parser.parse_args()
+-    print(json.dumps(verify(args.game.resolve(strict=True), args.run, args.mode), ensure_ascii=False, indent=2))
++    parser.add_argument("--mode", choices=("normal", "suite", "recipe_base", "recipe_swap", "recipe_exec_swap", "recipe_exec_swap_qa"), default="normal")
++    parser.add_argument("--plan-sha")
++    parser.add_argument("--ledger",type=Path)
++    args = parser.parse_args(argv)
++    if args.mode not in EXEC_MODES:
++        print(json.dumps(verify(args.game.resolve(strict=True),args.run,args.mode,args.plan_sha,args.ledger),ensure_ascii=False,indent=2))
++        return 0
++    try:
++        game=execution_stage("native_nbt",lambda:args.game.resolve(strict=True))
++        report=execution_stage("receipt",verify,game,args.run,args.mode,args.plan_sha,args.ledger)
++        execution_stage("receipt",lambda:print(json.dumps(report,ensure_ascii=False,indent=2)))
++    except ExecVerificationFailure as problem:
++        report_execution_failure(problem.phase)
++        return 1
++    except KeyboardInterrupt:
++        report_execution_failure("interrupted")
++        return 1
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

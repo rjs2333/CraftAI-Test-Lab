@@ -1,0 +1,52 @@
+name: CraftAI isolated one-action qualification (.267)
+on:
+  push:
+    branches: [qa/craftai-recipe-execution-once]
+    paths: ['.github/workflows/craftai-recipe-execution-once.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    if: >-
+      github.repository == 'rjs2333/CraftAI-Test-Lab' && github.event.created == false &&
+      github.event.before == 'cbb8ddb209366e6f24cd9d1d33abaa272213e59d' &&
+      github.event.forced == false && github.event.deleted == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: 0c02b8ff1c2ef44e6169f21819f25d085b4c7f3f
+          path: pinned-game
+          persist-credentials: false
+      - name: Apply the passed read fixture then the bounded execution overlay
+        shell: bash
+        run: |
+          test "$(git -C pinned-game rev-parse HEAD)" = 0c02b8ff1c2ef44e6169f21819f25d085b4c7f3f
+          for patch in "$GITHUB_WORKSPACE/qa/recipe-adaptation/game-read.patch" "$GITHUB_WORKSPACE/qa/recipe-execution/game-action.patch"; do
+            git -C pinned-game apply --check "$patch"
+            git -C pinned-game apply "$patch"
+          done
+          mkdir -p pinned-game/qa/recipe-execution
+          install -m 0600 qa/recipe-execution/{prepare_plan,qa_qualify}.py pinned-game/qa/recipe-execution/
+      - name: Prepare software rendering
+        shell: bash
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb xauth x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers
+      - name: One permission only, then compile and run one new .267 world without model requests
+        shell: bash
+        run: |
+          grant=$(python3 -B qa/recipe-execution/qa_qualify.py prepare --proof qa/recipe-execution/VERIFIED-SELECTION.sanitized.json)
+          mapfile -t fields <<< "$grant"
+          [[ ${#fields[@]} == 3 && "${fields[1]}" =~ ^[0-9a-f]{64}$ && "${fields[2]}" =~ ^[0-9a-f]{16}$ ]]
+          export CRAFTAI_LIVE_MODE=recipe_exec_swap_qa CRAFTAI_EXEC_PLAN="${fields[0]}/plan"
+          export CRAFTAI_EXEC_LEDGER="${fields[0]}/ledger" CRAFTAI_EXEC_PLAN_SHA="${fields[1]}" CRAFTAI_EXEC_LAUNCH="${fields[2]}"
+          bash pinned-game/qa/mekanism/run-ci-normal.sh
