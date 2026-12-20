@@ -1,5 +1,5 @@
 diff --git a/qa/mekanism/run-ci-normal.sh b/qa/mekanism/run-ci-normal.sh
-index 3ec49d2..80c94f7 100644
+index 3ec49d2..0dfd987 100644
 --- a/qa/mekanism/run-ci-normal.sh
 +++ b/qa/mekanism/run-ci-normal.sh
 @@ -8,13 +8,22 @@ test -x "${JAVA_HOME_21_X64:?missing Java 21}/bin/java"
@@ -26,12 +26,12 @@ index 3ec49d2..80c94f7 100644
  export HOME="$home"
  export HMC_FILES_LOCATION="$home/hmc"
  game="$home/game"
-@@ -96,17 +105,29 @@ test ! -e "$game/saves"
+@@ -96,30 +105,68 @@ test ! -e "$game/saves"
  test ! -e "$game/servers.dat"
 
  launch_case() {
 -  local lane="$1" isolated_game="$2" status run
-+  local lane="$1" isolated_game="$2" slot="${3:-}" status run
++  local lane="$1" isolated_game="$2" slot="${3:-}" status run diagnostic_case diagnostic_outcome
 +  local jvm
 +  local -a launch_env=()
    test ! -e "$isolated_game/saves"
@@ -39,9 +39,12 @@ index 3ec49d2..80c94f7 100644
    run=$(python3 -c 'import secrets; print(secrets.token_hex(8))')
 +  jvm="-Djava.awt.headless=true -Dcraftai.live.game=$isolated_game -Dcraftai.live.run=$run -Dcraftai.live.mode=$lane -Xmx3G"
 +  if [[ "$mode" == recipe_read_pair ]]; then
-+    jvm+=" -Dcraftai.live.read.parent=$read_parent"
++    jvm+=" -Dcraftai.live.read.parent=$read_parent -Dcraftai.live.read.trace=true"
 +    launch_env=(env -i HOME="$home" PATH="$PATH" JAVA_HOME="$JAVA_HOME" HMC_FILES_LOCATION="$HMC_FILES_LOCATION"
-+                LIBGL_ALWAYS_SOFTWARE=1 LANG=C.UTF-8)
++                LIBGL_ALWAYS_SOFTWARE=1 LANG=C.UTF-8 "GITHUB_ACTIONS=$GITHUB_ACTIONS")
++    [[ ! -v CI ]] || launch_env+=("CI=$CI")
++    if [[ "$lane" == recipe_read_base ]]; then diagnostic_case=baseline; else diagnostic_case=changed; fi
++    printf 'recipe-read lane=%s case=%s phase=launcher_started\n' "$slot" "$diagnostic_case"
 +  fi
    # Route matches upstream MC-Runtime-Test's Xvfb launch, but targets the pinned version file.
    # No player credentials, account edits, server address, public port or hosted action token is used.
@@ -53,15 +56,28 @@ index 3ec49d2..80c94f7 100644
 -    python3 -B qa/mekanism/verify_save.py "$isolated_game" "$run" --mode "$lane"
 +    --jvm "$jvm" "$profile" > "$home/client-$lane.log" 2>&1; then
 +    if [[ "$mode" == recipe_read_pair ]]; then
-+      python3 -B qa/recipe-adaptation/native_capture.py capture --calls "$read_calls" --sha "$read_parent" \
-+        --game "$isolated_game" --lane "$slot" --launch "$run" --out "$home/native-$slot.json"
++      python3 -B qa/recipe-adaptation/read_bridge_diagnostics.py "$home/client-$lane.log" \
++        --slot "$slot" --case "$diagnostic_case" --outcome closed
++      if python3 -B qa/recipe-adaptation/native_capture.py capture --calls "$read_calls" --sha "$read_parent" \
++        --game "$isolated_game" --lane "$slot" --launch "$run" --out "$home/native-$slot.json"; then
++        printf 'recipe-read lane=%s case=%s phase=independent_receipt_verified\n' "$slot" "$diagnostic_case"
++      else
++        status=$?
++        printf 'recipe-read lane=%s case=%s phase=independent_receipt_rejected\n' "$slot" "$diagnostic_case" >&2
++        exit "$status"
++      fi
 +    else
 +      python3 -B qa/mekanism/verify_save.py "$isolated_game" "$run" --mode "$lane"
 +    fi
    else
      status=$?
++    if [[ "$mode" == recipe_read_pair ]]; then
++      if [[ "$status" == 124 ]]; then diagnostic_outcome=timeout; else diagnostic_outcome=launcher_failed; fi
++      python3 -B qa/recipe-adaptation/read_bridge_diagnostics.py "$home/client-$lane.log" \
++        --slot "$slot" --case "$diagnostic_case" --outcome "$diagnostic_outcome" >&2 || true
++    fi
      printf 'Exact fixture client did not close normally (exit %s); no result credited.\n' "$status" >&2
-@@ -114,12 +135,22 @@ launch_case() {
+     exit "$status"
    fi
  }
 
@@ -86,7 +102,7 @@ index 3ec49d2..80c94f7 100644
    python3 - "$HMC_FILES_LOCATION/config.properties" "$game" "$clean_game" <<'PY_GAME'
  from pathlib import Path
  import sys
-@@ -130,8 +161,14 @@ if data.count(old) != 1:
+@@ -130,8 +177,14 @@ if data.count(old) != 1:
      raise SystemExit("disposable HeadlessMC profile did not target the exact original game directory")
  p.write_text(data.replace(old,new))
  PY_GAME
@@ -104,10 +120,10 @@ index 3ec49d2..80c94f7 100644
    launch_case "$mode" "$game"
  fi
 diff --git a/qa/mekanism/src/craftai/live/LiveFixture.java b/qa/mekanism/src/craftai/live/LiveFixture.java
-index 15faf0d..e5823fa 100644
+index 15faf0d..18bdc51 100644
 --- a/qa/mekanism/src/craftai/live/LiveFixture.java
 +++ b/qa/mekanism/src/craftai/live/LiveFixture.java
-@@ -69,8 +69,10 @@ public final class LiveFixture {
+@@ -69,8 +69,11 @@ public final class LiveFixture {
      private final String worldName = "craftai-learning-" + run;
      private final String mode = System.getProperty("craftai.live.mode", "normal");
      private final boolean suite = mode.equals("suite");
@@ -117,27 +133,103 @@ index 15faf0d..e5823fa 100644
 +    private final boolean swap = mode.equals("recipe_swap") || mode.equals("recipe_read_swap");
 +    private final boolean qualification = readonlyRoute || swap || mode.equals("recipe_base");
 +    private final String boundRead = System.getProperty("craftai.live.read.parent", "");
++    private final boolean readDiagnostics = Boolean.getBoolean("craftai.live.read.trace") || readonlyRoute || !boundRead.isEmpty();
      private final SameMachineRecall recall = new SameMachineRecall(2_400L);
      private Case example = Case.BASELINE;
      private Result finalized;
-@@ -117,6 +119,7 @@ public final class LiveFixture {
+@@ -113,21 +116,46 @@ public final class LiveFixture {
+     private Object resourceManager;
+     private Item recipeInput = Items.IRON_ORE;
+     private int recipeSlot;
++    private boolean firstClientTick;
++    private boolean firstServerTick;
+     private final UUID worldInstance = UUID.randomUUID();
 
      public LiveFixture() {
-         if (!run.matches("[a-f0-9]{16}") || location.isEmpty() || (!suite && !qualification && !mode.equals("normal"))) return;
-+        if (readonlyRoute != boundRead.matches("[0-9a-f]{64}") || (!readonlyRoute && !boundRead.isEmpty())) return;
+-        if (!run.matches("[a-f0-9]{16}") || location.isEmpty() || (!suite && !qualification && !mode.equals("normal"))) return;
++        readStage("fixture_entry");
++        if (!run.matches("[a-f0-9]{16}") || location.isEmpty() || (!suite && !qualification && !mode.equals("normal"))
++                || (readDiagnostics && (!readonlyRoute || !boundRead.matches("[0-9a-f]{64}")))) {
++            if (readDiagnostics) {
++                readStage("entry_rejected");
++                throw new IllegalStateException("readonly fixture arguments did not reach the client intact");
++            }
++            return;
++        }
++        readStage("entry_accepted");
          NeoForge.EVENT_BUS.addListener(this::clientTick);
          NeoForge.EVENT_BUS.addListener(this::serverTick);
      }
-@@ -187,7 +190,7 @@ public final class LiveFixture {
+
++    // Phase constants only. Never log identities, paths, request arguments, real properties, or raw exception text here.
++    private void readStage(String stage) {
++        if (readDiagnostics) {
++            System.out.println("CRAFTAI_READ_BRIDGE_V1 " + stage);
++            System.out.flush();
++        }
++    }
++
+     private void clientTick(ClientTickEvent.Post event) {
+         var mc = Minecraft.getInstance();
++        if (!firstClientTick) {
++            firstClientTick = true;
++            readStage("first_client_tick");
++        }
+         if (close && !stopping) {
+             stopping = true;
++            readStage("shutdown_requested");
+             mc.stop();
+         } else if (!requested && mc.screen instanceof TitleScreen) {
+             requested = true;
++            readStage("title_reached");
+             try {
+                 game = Path.of(location);
+                 demand(game.isAbsolute() && game.equals(game.toRealPath())
+@@ -144,6 +172,7 @@ public final class LiveFixture {
+                 var settings = new LevelSettings(worldName, GameType.SURVIVAL, false, Difficulty.PEACEFUL,
+                         false, new GameRules(), WorldDataConfiguration.DEFAULT);
+                 log("launch", Map.of("version", "21.1.267", "id", run, "world", worldName));
++                readStage("world_requested");
+                 mc.createWorldOpenFlows().createFreshLevel(worldName, settings, new WorldOptions(291217L, false, false),
+                         WorldPresets::createNormalWorldDimensions, mc.screen);
+             } catch (Exception failure) {
+@@ -154,6 +183,10 @@ public final class LiveFixture {
+
+     private void serverTick(ServerTickEvent.Post event) {
+         if (!requested || close || evidence == null || !(event.getServer() instanceof IntegratedServer server)) return;
++        if (!firstServerTick) {
++            firstServerTick = true;
++            readStage("first_integrated_tick");
++        }
+         try {
+             Path expected = game.resolve("saves").resolve(worldName);
+             demand(server.getWorldPath(LevelResource.ROOT).normalize().equals(expected)
+@@ -171,6 +204,7 @@ public final class LiveFixture {
+                 if (human.serverLevel() != level) return;
+                 var at = human.blockPosition().offset(2, 4, 0);
+                 if (!clearAround(at)) return;
++                readStage("bench_stage_started");
+                 stage(server, human, human.blockPosition().offset(1, 0, 0), at);
+                 return;
+             }
+@@ -186,8 +220,9 @@ public final class LiveFixture {
+                         && server.getRecipeManager().byKey(IRON_RECIPE).orElseThrow().value() != effective,
                          "route reload did not replace effective object");
                  epoch++;
++                readStage("reload_observed");
                  setupQualification(server);
 -                armed = this;
 +                if (!readonlyRoute) armed = this;
                  return;
              }
              guard();
-@@ -260,7 +263,7 @@ public final class LiveFixture {
+@@ -255,12 +290,13 @@ public final class LiveFixture {
+             resourceManager = s.getResourceManager();
+             effective = (ItemStackToItemStackRecipe) s.getRecipeManager().byKey(IRON_RECIPE).orElseThrow().value();
+             reloadAt = level.getGameTime();
++            readStage("reload_requested");
+             reload = overwrite(s, true);
+             return;
          }
          if (qualification) setupQualification(s);
          else setupRecipe(s);
@@ -146,7 +238,7 @@ index 15faf0d..e5823fa 100644
      }
 
      /** No model is involved in this qualification. Read both inputs against the current target before execution. */
-@@ -306,6 +309,15 @@ public final class LiveFixture {
+@@ -306,6 +342,18 @@ public final class LiveFixture {
          recipe = new Recipe(stamp(), RecipeSource.EFFECTIVE_EXACT,
                  new Definition(IRON_RECIPE.toString(), "mekanism:enriching", id(new ItemStack(discovered)), 1, PRODUCT, 2));
          log("recipe", recipe);
@@ -154,11 +246,22 @@ index 15faf0d..e5823fa 100644
 +            // Every operation participant and the effective RecipeManager object were read above. No insertion,
 +            // machine cycle, delivery, or model action is allowed in these read-only capture modes.
 +            guard();
++            readStage("current_recipe_observed");
++            readStage("save_started");
 +            s.saveEverything(true, true, true);
 +            log("read_only_saved", Map.of("parent_sha256", boundRead, "stamp", stamp(), "world", worldName,
 +                    "body", body.getUUID(), "product", PRODUCT, "insertions", 0, "model_called", false));
++            readStage("save_recorded");
 +            close = true;
 +        }
      }
 
      private void setupRecipe(IntegratedServer s) throws Exception {
+@@ -518,6 +566,7 @@ public final class LiveFixture {
+
+     private void fail(Exception problem) {
+         armed = null;
++        readStage("fixture_rejected");
+         try {
+             if (evidence != null) {
+                 String phase = recipe == null ? "startup" : finalized != null ? "transition"

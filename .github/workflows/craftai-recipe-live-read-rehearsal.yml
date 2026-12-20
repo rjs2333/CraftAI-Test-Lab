@@ -1,7 +1,7 @@
-name: CraftAI native recipe read bridge (no Key)
+name: CraftAI native recipe read bridge diagnostics (no Key)
 on:
   push:
-    branches: [qa/craftai-recipe-live-read-rehearsal]
+    branches: [qa/craftai-recipe-live-read-diagnostics]
     paths: ['.github/workflows/craftai-recipe-live-read-rehearsal.yml']
 
 permissions:
@@ -11,7 +11,7 @@ jobs:
   first:
     if: >-
       github.repository == 'rjs2333/CraftAI-Test-Lab' && github.event.created == false &&
-      github.event.before == 'aaa144e2d76855ffc65b9e119a266b67173678da' &&
+      github.event.before == '88689662e845b60e1dfb68c7896850b41583c3cd' &&
       github.event.forced == false && github.event.deleted == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -67,7 +67,7 @@ jobs:
           git -C pinned-game apply --check "$patch"
           git -C pinned-game apply "$patch"
           mkdir -p "pinned-game/$read"
-          install -m 0600 "$read/"{admission,binding,native_capture,replay}.py "pinned-game/$read/"
+          install -m 0600 "$read/"{admission,binding,native_capture,read_bridge_diagnostics,replay}.py "pinned-game/$read/"
       - name: Prepare software graphics for the only game job
         shell: bash
         run: |

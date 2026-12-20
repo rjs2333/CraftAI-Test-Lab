@@ -5,9 +5,9 @@ import os
 
 import binding as b
 
-REHEARSAL_REF="refs/heads/qa/craftai-recipe-live-read-rehearsal"
+REHEARSAL_REF="refs/heads/qa/craftai-recipe-live-read-diagnostics"
 REHEARSAL_FILE=".github/workflows/craftai-recipe-live-read-rehearsal.yml"
-REHEARSAL_BEFORE="aaa144e2d76855ffc65b9e119a266b67173678da"
+REHEARSAL_BEFORE="88689662e845b60e1dfb68c7896850b41583c3cd"
 PROTECTED_FILE=".github/workflows/craftai-recipe-live-read.yml"
 
 # Deny if set at all, not based on contents. Include the old probe's CHECK_* aliases, deployed
