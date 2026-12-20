@@ -1,0 +1,35 @@
+name: ATM10 8.7 runner preflight
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/atm10-preflight.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify runner and official server archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'CPU '; nproc
+          awk '/^MemTotal:/ {print}' /proc/meminfo
+          df -BG --output=avail .
+          export JAVA_HOME="${JAVA_HOME_21_X64:?Java 21 missing}"
+          "$JAVA_HOME/bin/java" -version
+          curl --fail --silent --show-error --location --head --connect-timeout 12 --max-time 45 \
+            'https://mediafilez.forgecdn.net/files/10130/202/ServerFiles-8.7.zip' |
+            tr -d '\r' | awk 'tolower($1) == "content-length:" { size=$2 } END { if(size != "1265038402") exit 1; print "Official ATM10 8.7 server ZIP bytes: " size }'
+      - name: Check headless display and software rendering
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xvfb-run >/dev/null || ! command -v glxinfo >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq xvfb xauth mesa-utils
+          fi
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1024x768x24" glxinfo -B
+          echo "Preflight only: Minecraft was not launched."
