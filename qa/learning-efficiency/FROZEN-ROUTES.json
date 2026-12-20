@@ -1,0 +1,16 @@
+{
+  "schema": "craftai-learning-cost-replay/v1",
+  "observation_source": "reconstructed_offline_from_verified_public_evidence",
+  "fixture": {"machine_ref": "enrichment_bench", "machine_type": "mekanism:enrichment_chamber", "target": "mekanism:dust_iron"},
+  "effective": [
+    {"generation": 0, "recipe_id": "mekanism:processing/iron/dust/from_ore", "input_id": "minecraft:iron_ore", "consume": 1, "yield": 2},
+    {"generation": 1, "recipe_id": "mekanism:processing/iron/dust/from_ore", "input_id": "minecraft:iron_nugget", "consume": 1, "yield": 2}
+  ],
+  "evidence": {
+    "read_only": "https://github.com/rjs2333/CraftAI-Test-Lab/actions/runs/50621265994",
+    "model_choice_no_execution": "https://github.com/rjs2333/CraftAI-Test-Lab/actions/runs/50623123375",
+    "fixture_action_and_saved_inventory": "https://github.com/rjs2333/CraftAI-Test-Lab/actions/runs/50625614857",
+    "native_yield_reload_and_negative_cases": "https://github.com/rjs2333/CraftAI/actions/runs/50604994428",
+    "sealed_semantic_evidence_sha256": "bccfa264618b74c69a2d85fc8af6f1ba8fd846284f1d2dfe4b70c4fea489e288"
+  }
+}
