@@ -12,11 +12,12 @@ import study
 
 REPO="rjs2333/CraftAI-Test-Lab"
 WORKFLOW=".github/workflows/craftai-learning-efficiency.yml"
+NOTEBOOK_WORKFLOW=".github/workflows/craftai-learning-notebook.yml"
 VERSION="craftai-same-world-learning-triad/v1"
 KEYS=("APPROVED_PRIMARY_KEY","APPROVED_PRIMARY_URL","APPROVED_PRIMARY_MODEL","OPERATOR_LEARNING_RUN_GRANT",
       "MINEAI_LEARNING_RUN_GRANT","MINEAI_API_KEY","MINEAI_BACKUP_API_KEY","MINEAI_PROTECTED_RUN_GRANT",
       "MINEAI_RECIPE_RUN_GRANT","OPERATOR_RECIPE_RUN_GRANT","OPENAI_API_KEY","ANTHROPIC_API_KEY",
-      "CHECK_KEY","CHECK_URL","CHECK_MODEL")
+      "CHECK_KEY","CHECK_URL","CHECK_MODEL","OPERATOR_NOTEBOOK_RUN_GRANT","MINEAI_NOTEBOOK_RUN_GRANT")
 
 
 def need(ok,reason):
@@ -28,18 +29,24 @@ def scope(job,e=None):
     e=os.environ if e is None else e
     commit=e.get("GITHUB_SHA","")
     run=e.get("GITHUB_RUN_ID","")
+    profile="notebook" if e.get("GITHUB_WORKFLOW_REF")==f"{REPO}/{NOTEBOOK_WORKFLOW}@refs/heads/main" else "efficiency"
+    workflow=NOTEBOOK_WORKFLOW if profile=="notebook" else WORKFLOW
     need(e.get("GITHUB_ACTIONS")=="true" and e.get("RUNNER_ENVIRONMENT")=="github-hosted"
          and e.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and e.get("GITHUB_REPOSITORY")==REPO
-         and e.get("GITHUB_REF")=="refs/heads/main" and e.get("GITHUB_WORKFLOW_REF")==f"{REPO}/{WORKFLOW}@refs/heads/main"
+         and e.get("GITHUB_REF")=="refs/heads/main" and e.get("GITHUB_WORKFLOW_REF")==f"{REPO}/{workflow}@refs/heads/main"
          and e.get("GITHUB_JOB")==job and e.get("GITHUB_RUN_ATTEMPT")=="1" and e.get("OPERATOR_APPROVAL_GATE")=="success"
          and e.get("RUNNER_DEBUG")!="1" and e.get("GITHUB_WORKFLOW_SHA")==commit==e.get("APPROVED_REVIEWED_SHA")
          and re.fullmatch(r"[a-f0-9]{40}",commit) and re.fullmatch(r"[1-9][0-9]{0,19}",run),"wrong_learning_workflow")
     if job=="middle":
         need(not any(x in e for x in KEYS),"provider_alias_in_game")
+    elif profile=="notebook":
+        need(e.get("OPERATOR_NOTEBOOK_BUDGET_APPROVED")=="true" and e.get("OPERATOR_NOTEBOOK_RUN_GRANT")==f"{run}:{commit}"
+             and not any(k in e for k in ("OPERATOR_LEARNING_RUN_GRANT","MINEAI_LEARNING_RUN_GRANT")),"separate_notebook_grant_required")
     else:
         need(e.get("OPERATOR_LEARNING_BUDGET_APPROVED")=="true" and e.get("OPERATOR_LEARNING_RUN_GRANT")==f"{run}:{commit}",
              "separate_learning_grant_required")
-    return {"repo":REPO,"commit":commit,"run":run,"attempt":1,"schema":VERSION}
+    result={"repo":REPO,"commit":commit,"run":run,"attempt":1,"schema":VERSION}
+    return result|{"profile":profile} if profile=="notebook" else result
 
 
 def unique(pairs):

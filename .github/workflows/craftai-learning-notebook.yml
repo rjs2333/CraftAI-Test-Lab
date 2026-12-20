@@ -1,0 +1,123 @@
+# Inactive; reviewed destination .github/workflows/craftai-learning-notebook.yml
+name: CraftAI autonomous notebook from one native world
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Exact reviewed Test-Lab main commit
+        required: true
+        type: string
+      notebook_budget_approved:
+        description: Separate approval for this notebook study only, at most thirteen short primary requests
+        required: true
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: craftai-learning-notebook-native
+  cancel-in-progress: false
+jobs:
+  gate:
+    if: >-
+      github.repository == 'rjs2333/CraftAI-Test-Lab' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && inputs.notebook_budget_approved && inputs.reviewed_commit == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    permissions: {}
+    environment: mineai-proof-approval
+    steps:
+      - name: Complete separate notebook approval
+        run: printf '%s\n' 'Study proof gate complete; no requests.'
+  middle:
+    needs: gate
+    if: success() && needs.gate.result == 'success' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      sha: ${{ steps.capture.outputs.sha }}
+      runner: ${{ steps.runner.outputs.mark }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Mark the keyless runner
+        id: runner
+        run: python3 -B qa/bag-gap-protected/runner-mark.py
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: 0c02b8ff1c2ef44e6169f21819f25d085b4c7f3f
+          path: pinned-game
+          persist-credentials: false
+      - name: Apply exact prior read bridge and single-world learning overlay
+        shell: bash
+        run: |
+          test "$(git -C pinned-game rev-parse HEAD)" = 0c02b8ff1c2ef44e6169f21819f25d085b4c7f3f
+          for patch in qa/recipe-adaptation/game-read.patch qa/learning-efficiency/native-learning.patch; do
+            git -C pinned-game apply --check "$GITHUB_WORKSPACE/$patch"
+            git -C pinned-game apply "$GITHUB_WORKSPACE/$patch"
+          done
+          mkdir -p pinned-game/qa/{learning-efficiency,recipe-adaptation}
+          install -m 0600 qa/learning-efficiency/{native_study.py,study.py,FROZEN-ROUTES.json} pinned-game/qa/learning-efficiency/
+          install -m 0600 qa/recipe-adaptation/read_bridge_diagnostics.py pinned-game/qa/recipe-adaptation/
+      - name: Prepare software renderer
+        shell: bash
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb xauth x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers
+      - name: One client, one flat isolated world, two reads then one actual reload and read
+        id: capture
+        working-directory: pinned-game
+        shell: bash
+        env:
+          CRAFTAI_LIVE_MODE: recipe_learn_triad
+          APPROVED_REVIEWED_SHA: ${{ inputs.reviewed_commit }}
+          OPERATOR_APPROVAL_GATE: ${{ needs.gate.result }}
+        run: |
+          mkdir -m 0700 "$RUNNER_TEMP/craftai-notebook"
+          export CRAFTAI_LEARN_REPORT_FILE="$RUNNER_TEMP/craftai-notebook/snapshots.json"
+          bash qa/mekanism/run-ci-normal.sh
+          digest=$(sha256sum "$CRAFTAI_LEARN_REPORT_FILE" | cut -d ' ' -f1)
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'sha=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: craftai-notebook-snapshots-${{ github.run_id }}
+          path: ${{ runner.temp }}/craftai-notebook/snapshots.json
+          if-no-files-found: error
+          retention-days: 1
+  model:
+    needs: [gate, middle]
+    if: success() && needs.gate.result == 'success' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: mineai-test
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Require an independent hosted runner from the game
+        env:
+          GAME_RUNNER: ${{ needs.middle.outputs.runner }}
+        run: python3 -B qa/bag-gap-protected/runner-mark.py "$GAME_RUNNER"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: craftai-notebook-snapshots-${{ github.run_id }}
+          path: ${{ runner.temp }}/craftai-notebook
+      - name: Compare fresh primary contexts with optional evidence-only notebook
+        env:
+          APPROVED_PRIMARY_URL: ${{ secrets.MINEAI_PROTECTED_BASE_URL }}
+          APPROVED_PRIMARY_MODEL: ${{ secrets.MINEAI_PROTECTED_MODEL }}
+          APPROVED_PRIMARY_KEY: ${{ secrets.MINEAI_API_KEY }}
+          OPERATOR_NOTEBOOK_RUN_GRANT: ${{ secrets.MINEAI_NOTEBOOK_RUN_GRANT }}
+          OPERATOR_NOTEBOOK_BUDGET_APPROVED: ${{ inputs.notebook_budget_approved }}
+          APPROVED_REVIEWED_SHA: ${{ inputs.reviewed_commit }}
+          OPERATOR_APPROVAL_GATE: ${{ needs.gate.result }}
+          SNAPSHOT_SHA: ${{ needs.middle.outputs.sha }}
+        shell: bash
+        run: >-
+          timeout 400s python3 -B qa/learning-efficiency/notebook_study.py
+          --snapshots "$RUNNER_TEMP/craftai-notebook/snapshots.json"
+          --sha "$SNAPSHOT_SHA" --fence "$RUNNER_TEMP/craftai-notebook/proof.once"
+          --notebook "$RUNNER_TEMP/craftai-notebook/qualified-note.json"

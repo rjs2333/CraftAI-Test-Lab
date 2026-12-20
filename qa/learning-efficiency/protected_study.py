@@ -32,27 +32,30 @@ class StopProvider(ValueError):
 
 
 class Calls:
-    def __init__(self,backend):
+    def __init__(self,backend,*,max_total=MAX_TOTAL):
         self.backend=backend
         self.total=0
+        self.max_total=max_total
 
     def call(self,req):
         body=n.encoded(req)
-        n.need(len(body)<=3072 and self.total<MAX_TOTAL,"learning_attempt_cap")
+        n.need(len(body)<=3072 and self.total<self.max_total,"learning_attempt_cap")
         self.total+=1
         return self.backend(body)
 
 
-def one_episode(calls,model,episode):
+def one_episode(calls,model,episode,*,tool_schema=None,rounds=MAX_ROUNDS,after=None):
     # New message list every time; no earlier arm's model output is ever included.
     ctx=episode.prompt_context()
-    ctx.pop("tools")
+    ctx.pop("tools",None)
     messages=[{"role":"user","content":"Choose a fresh, currently viable route. Read only, never act. "
                 "Return JSON only with machine_ref, input_id, observation_id. Context: "+n.encoded(ctx).decode().strip()}]
-    for i in range(MAX_ROUNDS):
+    allowed=schemas() if tool_schema is None else tool_schema
+    tool_names={d["function"]["name"] for d in allowed}
+    for i in range(rounds):
         req={"model":model,"messages":messages,"max_tokens":128,"stream":False}
-        if i<MAX_ROUNDS-1:
-            req|={"tools":schemas(),"tool_choice":"auto"}
+        if i<rounds-1:
+            req|={"tools":allowed,"tool_choice":"auto"}
         finish,msg=calls.call(req)
         if msg.get("refusal"):
             episode.decide(None)
@@ -69,7 +72,7 @@ def one_episode(calls,model,episode):
             episode.decide(decision if type(decision) is dict else {})
             break
         requested=msg.get("tool_calls")
-        if (i==MAX_ROUNDS-1 or finish!="tool_calls" or type(requested) is not list or len(requested)!=1
+        if (i==rounds-1 or finish!="tool_calls" or type(requested) is not list or len(requested)!=1
                 or msg.get("content") not in (None,"") or msg.get("function_call")):
             episode.decide({})
             break
@@ -84,7 +87,7 @@ def one_episode(calls,model,episode):
         except (ValueError,TypeError,KeyError,RecursionError):
             episode.decide({})
             break
-        if type(name) is not str or name not in s.TOOLS or type(args) is not dict:
+        if type(name) is not str or name not in tool_names or type(args) is not dict:
             episode.decide({})
             break
         observed=episode.call(name,**args)
@@ -92,7 +95,10 @@ def one_episode(calls,model,episode):
         messages.extend([{"role":"assistant","content":None,"tool_calls":[{"type":"function","id":clean,
                          "function":{"name":name,"arguments":n.encoded(args).decode().strip()}}]},
                          {"role":"tool","tool_call_id":clean,"content":n.encoded(observed).decode().strip()}])
-    return episode.score()
+    outcome=episode.score()
+    if after is not None and outcome["first_decision_correct"]:
+        after(messages)
+    return outcome
 
 
 def score_triad(calls,model,native):
