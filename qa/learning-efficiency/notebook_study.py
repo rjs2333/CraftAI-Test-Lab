@@ -144,9 +144,12 @@ class Episode(s.Episode):
 
     def decide(self,answer):
         status=super().decide(answer)
-        if status=="correct_verified" and self.score()["decision_attempts"]==1:
+        if status=="correct_verified":
             self._accepted=answer["observation_id"]
         return status
+
+    def has_current_evidence(self):
+        return self.native_reads>0 and any(x["recipe_generation"]==self.generation for x in self._observed.values())
 
     def remember(self,args):
         return (self.arm=="cold" and self.generation==0 and self._accepted is not None
@@ -155,13 +158,16 @@ class Episode(s.Episode):
     def score(self):
         out=super().score()
         return out|{"notebook_queries":self.note_queries,"current_route_reads":self.native_reads,
-                    "first_answer_used_refreshed_note":self._accepted in self._recalled,
-                    "first_answer_used_note_after_reload":self._accepted in self._recalled
+                    "first_answer_used_refreshed_note":out["first_decision_correct"] and self._accepted in self._recalled,
+                    "first_answer_used_note_after_reload":out["first_decision_correct"] and self._accepted in self._recalled
+                    and self.generation!=self.notebook.entry["recorded_epoch"],
+                    "verified_answer_used_refreshed_note":self._accepted in self._recalled,
+                    "verified_answer_used_note_after_reload":self._accepted in self._recalled
                     and self.generation!=self.notebook.entry["recorded_epoch"]}
 
 
 def enroll(calls,model,messages,episode):
-    # Only offered after cold's verified first answer; never appears in later episodes' prompts.
+    # Only offered after cold's actually verified answer; never appears in later episodes' prompts.
     # An autonomous tool selection is required; there is no backend autosave or model-authored payload.
     req={"model":model,"messages":messages+[{"role":"user","content":
          "If there is useful verified route evidence worth retaining for a future task, you may retain it. "
@@ -191,24 +197,30 @@ def evaluate(calls,model,native,note_path):
     facts,scope=observed_facts(native)
     target=facts["fixture"]["target"]
     results=[]
-    training={"attempted":False,"saved":False}
+    training={"attempted":False,"saved":False,"after_correction":False}
 
     def after(messages):
         training.update(enroll(calls,model,messages,episode))
+        training["after_correction"]=not episode.score()["first_decision_correct"]
 
     for capture in native["observations"]:
         # New episode and disk handle, no earlier messages/no content loaded into its prompt.
         book=Notebook(note_path,scope,target,facts["fixture"]["machine_ref"],native["observations"][0])
         episode=Episode(facts,capture["arm"],s.sha({"study":scope,"current_capture":capture}),book,capture)
         results.append(p.one_episode(calls,model,episode,tool_schema=run_tools(target),
-                                     rounds=MAX_ROUNDS,after=after if capture["arm"]=="cold" else None))
+                                     rounds=MAX_ROUNDS,after=after if capture["arm"]=="cold" else None,
+                                     current_evidence=episode.has_current_evidence))
     result=s.scores(results)
     found=training["saved"] and all(x["first_answer_used_refreshed_note"] for x in results[1:])
+    eventually_found=training["saved"] and all(x["verified_answer_used_refreshed_note"] for x in results[1:])
     measured=result.pop("cold_minus_warm_steps")
     savings=measured if found else None
     result|={"concurrent_live_game":False,"model_actions_in_game":0,"model_backend_attempts":calls.total,
              "model_requested_save":training["attempted"],"verified_note_saved":training["saved"],
+             "enrollment_offered_after_cold_correction":training["after_correction"],
              "note_write_calls":int(training["attempted"]),"both_fresh_episodes_used_refreshed_note":found,
+             "both_fresh_episodes_eventually_used_refreshed_note":eventually_found,
+             "verified_after_first_rejection":sum(x["verified_after_first_rejection"] for x in results),
              "cold_minus_warm_tool_calls":savings,
              "first_two_same_epoch_jobs_net_saved_tool_calls":(savings-int(training["attempted"])) if savings is not None else None}
     return result
@@ -240,7 +252,8 @@ def main():
         result|={"scope_of_result":"true_model_replay_of_one_closed_native_world_with_fixture_notebook",
                  "real_primary_attempts":result.pop("model_backend_attempts"),
                  "result":"first_answers_use_verified_notebook" if result["both_fresh_episodes_used_refreshed_note"]
-                 and result["first_decision_errors"]==0 else "notebook_or_first_answer_not_demonstrated"}
+                 and result["first_decision_errors"]==0 else "verified_notebook_after_correction_only"
+                 if result["both_fresh_episodes_eventually_used_refreshed_note"] else "notebook_or_first_answer_not_demonstrated"}
         print(json.dumps(result,separators=(",",":")))
         if result["result"]!="first_answers_use_verified_notebook":
             raise SystemExit(1)

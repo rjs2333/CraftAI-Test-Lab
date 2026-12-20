@@ -44,7 +44,7 @@ class Calls:
         return self.backend(body)
 
 
-def one_episode(calls,model,episode,*,tool_schema=None,rounds=MAX_ROUNDS,after=None):
+def one_episode(calls,model,episode,*,tool_schema=None,rounds=MAX_ROUNDS,after=None,current_evidence=None):
     # New message list every time; no earlier arm's model output is ever included.
     ctx=episode.prompt_context()
     ctx.pop("tools",None)
@@ -52,24 +52,40 @@ def one_episode(calls,model,episode,*,tool_schema=None,rounds=MAX_ROUNDS,after=N
                 "Return JSON only with machine_ref, input_id, observation_id. Context: "+n.encoded(ctx).decode().strip()}]
     allowed=schemas() if tool_schema is None else tool_schema
     tool_names={d["function"]["name"] for d in allowed}
+    early_replies=0
+    early_empty=0
+    recovery_opened=False
     for i in range(rounds):
         req={"model":model,"messages":messages,"max_tokens":128,"stream":False}
         if i<rounds-1:
-            req|={"tools":allowed,"tool_choice":"auto"}
+            # Only a previously rejected premature reply opens the evidence-only recovery phase.
+            # Any allowed tool is selectable; normal first attempts still use auto.
+            require_tool=current_evidence is not None and recovery_opened and not current_evidence()
+            req|={"tools":allowed,"tool_choice":"required" if require_tool else "auto"}
         finish,msg=calls.call(req)
         if msg.get("refusal"):
             episode.decide(None)
             break
         if finish=="stop" and not msg.get("tool_calls") and not msg.get("function_call"):
             content=msg.get("content")
-            if content is None or (type(content) is str and not content.strip()):
-                episode.decide(None)
-                break
-            try:
-                decision=json.loads(content,object_pairs_hook=n.unique) if type(content) is str and len(content)<=512 else {}
-            except (ValueError,TypeError,RecursionError):
-                decision={}
-            episode.decide(decision if type(decision) is dict else {})
+            empty=content is None or (type(content) is str and not content.strip())
+            if empty:
+                verified=episode.decide(None)
+            else:
+                try:
+                    decision=json.loads(content,object_pairs_hook=n.unique) if type(content) is str and len(content)<=512 else {}
+                except (ValueError,TypeError,RecursionError):
+                    decision={}
+                verified=episode.decide(decision if type(decision) is dict else {})
+            if current_evidence is not None and not current_evidence():
+                n.need(verified!="correct_verified","answer_without_current_evidence")
+                early_replies+=int(not empty)
+                early_empty+=int(empty)
+                if not recovery_opened and i+2<rounds:
+                    recovery_opened=True
+                    messages.append({"role":"user","content":"No final answer can be accepted before the current recipe is verified. "
+                                     "Use an available read tool to obtain current evidence before submitting an answer."})
+                    continue
             break
         requested=msg.get("tool_calls")
         if (i==rounds-1 or finish!="tool_calls" or type(requested) is not list or len(requested)!=1
@@ -96,7 +112,12 @@ def one_episode(calls,model,episode,*,tool_schema=None,rounds=MAX_ROUNDS,after=N
                          "function":{"name":name,"arguments":n.encoded(args).decode().strip()}}]},
                          {"role":"tool","tool_call_id":clean,"content":n.encoded(observed).decode().strip()}])
     outcome=episode.score()
-    if after is not None and outcome["first_decision_correct"]:
+    if current_evidence is not None:
+        outcome|={"pre_evidence_answer_rejections":early_replies,"evidence_recovery_opened":recovery_opened,
+                  "pre_evidence_empty_rejections":early_empty,
+                  "verified_after_first_rejection":outcome["tool_steps_to_first_verified_correct"] is not None
+                  and not outcome["first_decision_correct"]}
+    if after is not None and outcome["tool_steps_to_first_verified_correct"] is not None:
         after(messages)
     return outcome
 
