@@ -1,0 +1,126 @@
+# Inactive: exact reviewed destination .github/workflows/craftai-learning-locator-replay.yml
+name: CraftAI protected text replay of one sealed native locator artifact
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Exact reviewed Test-Lab main commit
+        required: true
+        type: string
+      locator_replay_budget_approved:
+        description: Separate approval for one protected replay (at most thirteen short primary requests)
+        required: true
+        default: false
+        type: boolean
+permissions: {}
+concurrency:
+  group: craftai-sealed-locator-replay
+  cancel-in-progress: false
+jobs:
+  gate:
+    if: >-
+      github.repository == 'rjs2333/CraftAI-Test-Lab' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && inputs.locator_replay_budget_approved && inputs.reviewed_commit == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    permissions: {}
+    environment: mineai-proof-approval
+    steps:
+      - name: Approve this exact closed-proof replay
+        run: printf '%s\n' 'Proof approval received; no requests.'
+  source:
+    needs: gate
+    if: success() && needs.gate.result == 'success' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      receipt_sha: ${{ steps.proof.outputs.receipt_sha }}
+      runner: ${{ steps.runner.outputs.mark }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Mark the provider-keyless evidence runner
+        id: runner
+        run: python3 -B qa/bag-gap-protected/runner-mark.py
+      - name: Download and verify only exact archived evidence
+        id: proof
+        shell: bash
+        env:
+          REPLAY_ACTIONS_TOKEN: ${{ github.token }}
+          APPROVED_REVIEWED_SHA: ${{ inputs.reviewed_commit }}
+          OPERATOR_APPROVAL_GATE: ${{ needs.gate.result }}
+          OPERATOR_LOCATOR_REPLAY_BUDGET_APPROVED: ${{ inputs.locator_replay_budget_approved }}
+        run: |
+          umask 077
+          private="$(mktemp -d "$RUNNER_TEMP/locator-source.XXXXXXXX")"
+          trap 'printf "%s\n" "REJECTED exact archived native source unavailable or invalid; no game or model started" >&2' ERR
+          [[ -n "$REPLAY_ACTIONS_TOKEN" ]]
+          repo='https://api.github.com/repos/rjs2333/CraftAI-Test-Lab'
+          fetch() {
+            local out="$1" url="$2"
+            shift 2
+            # Curl drops Authorization on a cross-host redirect; never use --location-trusted.
+            # Use config on stdin so the REST token never appears in curl arguments.
+            curl -q --config - --silent --fail --proto '=https' --proto-redir '=https' \
+              --connect-timeout 8 --max-time 30 --max-filesize 32768 --output "$out" "$@" "$url" <<EOF
+          header = "Authorization: Bearer $REPLAY_ACTIONS_TOKEN"
+          header = "Accept: application/vnd.github+json"
+          header = "X-GitHub-Api-Version: 2022-11-28"
+          EOF
+          }
+          fetch "$private/run.json" "$repo/actions/runs/50634533833"
+          fetch "$private/artifact.json" "$repo/actions/artifacts/17369875819"
+          fetch "$private/source.zip" "$repo/actions/artifacts/17369875819/zip" --location --max-redirs 1
+          unset REPLAY_ACTIONS_TOKEN
+          result="$(python3 -B qa/learning-efficiency/locator_seam_replay.py verify-source --run "$private/run.json" \
+            --artifact "$private/artifact.json" --archive "$private/source.zip" --out "$RUNNER_TEMP/locator-handoff")"
+          [[ "$result" =~ ^[0-9a-f]{64}$ ]]
+          printf 'receipt_sha=%s\n' "$result" >> "$GITHUB_OUTPUT"
+          printf '%s\n' 'PASS sealed prior native evidence; no game or provider request.'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: craftai-locator-replay-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/locator-handoff/snapshots.json
+            ${{ runner.temp }}/locator-handoff/receipt.json
+          if-no-files-found: error
+          retention-days: 1
+  model:
+    needs: [gate, source]
+    if: success() && needs.gate.result == 'success' && needs.source.result == 'success' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    environment: mineai-test
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Require a different hosted runner from the source
+        env:
+          GAME_RUNNER: ${{ needs.source.outputs.runner }}
+        run: python3 -B qa/bag-gap-protected/runner-mark.py "$GAME_RUNNER"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: craftai-locator-replay-${{ github.run_id }}
+          path: ${{ runner.temp }}/locator-handoff
+      - name: One protected text-only replay of the verified closed snapshot
+        env:
+          APPROVED_PRIMARY_URL: ${{ secrets.MINEAI_PROTECTED_BASE_URL }}
+          APPROVED_PRIMARY_MODEL: ${{ secrets.MINEAI_PROTECTED_MODEL }}
+          APPROVED_PRIMARY_KEY: ${{ secrets.MINEAI_API_KEY }}
+          OPERATOR_LOCATOR_REPLAY_RUN_GRANT: ${{ secrets.MINEAI_LOCATOR_REPLAY_RUN_GRANT }}
+          OPERATOR_LOCATOR_REPLAY_BUDGET_APPROVED: ${{ inputs.locator_replay_budget_approved }}
+          APPROVED_REVIEWED_SHA: ${{ inputs.reviewed_commit }}
+          OPERATOR_APPROVAL_GATE: ${{ needs.gate.result }}
+          SEALED_RECEIPT_SHA: ${{ needs.source.outputs.receipt_sha }}
+        shell: bash
+        run: >-
+          timeout 400s python3 -B qa/learning-efficiency/locator_seam_replay.py model
+          --input "$RUNNER_TEMP/locator-handoff" --sha "$SEALED_RECEIPT_SHA"
+          --fence "$RUNNER_TEMP/locator-replay.once"

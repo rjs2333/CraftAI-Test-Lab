@@ -78,6 +78,13 @@ def evaluate(calls,model,bundle):
             "concurrent_live_game":False,"model_actions_in_game":0,"fallbacks":0}
 
 
+def failed_closed(error,calls):
+    category=(error.category.value if type(error) is p.DiagnosedStopProvider
+              and type(error.category) is p.PrimaryFailure else "locator_local_unclassified")
+    return {"result":"text_locator_trial_failed_closed","real_primary_attempts":calls.total if calls else 0,
+            "diagnostic":category}
+
+
 def main():
     cli=argparse.ArgumentParser()
     cli.add_argument("--snapshots",type=Path,required=True)
@@ -91,7 +98,7 @@ def main():
             raw=fd.read(8193)
         n.need(re.fullmatch(r"[a-f0-9]{64}",args.sha) and hashlib.sha256(raw).hexdigest()==args.sha,"bad_locator_digest")
         bundle=proof.decode(raw,scope)
-        model,transport=p.transport()
+        model,transport=p.transport(diagnose=True)
         with args.fence.open("xb") as fence:
             fence.write(n.encoded(scope))
             fence.flush()
@@ -101,8 +108,8 @@ def main():
         print(json.dumps(result,separators=(",",":")))
         if result["result"]!="verified_text_locator_reuse":
             raise SystemExit(1)
-    except Exception:
-        print(json.dumps({"result":"text_locator_trial_failed_closed","real_primary_attempts":calls.total if calls else 0}))
+    except Exception as error:
+        print(json.dumps(failed_closed(error,calls),separators=(",",":")))
         raise SystemExit(1) from None
 
 

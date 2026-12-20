@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bound real primary calls over one closed .267 world's sealed snapshots, no game actions."""
 import argparse
+from enum import Enum
 import hashlib
 import json
 import os
@@ -29,6 +30,46 @@ def schemas():
 
 class StopProvider(ValueError):
     pass
+
+
+class PrimaryFailure(Enum):
+    CONFIGURATION = "primary_configuration_rejected"
+    TRANSIT = "primary_transit_unconfirmed"
+    HTTP = "primary_http_rejected"
+    SIZE = "primary_response_size_rejected"
+    JSON = "primary_json_rejected"
+    MODEL = "primary_model_contract_rejected"
+    USAGE = "primary_usage_contract_rejected"
+    CHOICES = "primary_choices_contract_rejected"
+    ROLE = "primary_role_contract_rejected"
+    UNKNOWN = "primary_unclassified_rejection"
+
+
+class DiagnosedStopProvider(StopProvider):
+    def __init__(self, category):
+        super().__init__(category.value)
+        self.category = category
+
+
+_WIRE_FAILURE = {
+    "primary_configuration_missing": PrimaryFailure.CONFIGURATION,
+    "primary_configuration_invalid": PrimaryFailure.CONFIGURATION,
+    "one_primary_attempt_not_delivered_or_unconfirmed": PrimaryFailure.TRANSIT,
+    "primary_did_not_return_200": PrimaryFailure.HTTP,
+    "primary_response_size": PrimaryFailure.SIZE,
+    "duplicate_field": PrimaryFailure.JSON,
+    "invalid_json": PrimaryFailure.JSON,
+    "wrong_or_unreported_model": PrimaryFailure.MODEL,
+    "usage_missing_or_out_of_bound": PrimaryFailure.USAGE,
+    "invalid_choices": PrimaryFailure.CHOICES,
+    "no_assistant_reply": PrimaryFailure.ROLE,
+}
+
+
+def _fixed_primary_failure(error):
+    args=error.args
+    return (_WIRE_FAILURE.get(args[0],PrimaryFailure.UNKNOWN)
+            if len(args)==1 and type(args[0]) is str else PrimaryFailure.UNKNOWN)
 
 
 class Calls:
@@ -143,7 +184,7 @@ def score_triad(calls,model,native):
     return result
 
 
-def transport():
+def transport(*,diagnose=False):
     path=Path(__file__).resolve().parents[1]/"bag-gap-protected"
     sys.path.insert(0,str(path))
     import client
@@ -152,13 +193,17 @@ def transport():
     key=os.getenv("APPROVED_PRIMARY_KEY")
     try:
         host,endpoint=client.primary_route(os.getenv("APPROVED_PRIMARY_URL"),model,key)
-    except wire.Rejected:
+    except wire.Rejected as error:
+        if diagnose:
+            raise DiagnosedStopProvider(_fixed_primary_failure(error)) from None
         raise StopProvider("primary_configuration_unavailable") from None
 
     def send(body):
         try:
             finish,msg,_=client.extract(client.send(host,endpoint,key,body),model)
-        except wire.Rejected:
+        except wire.Rejected as error:
+            if diagnose:
+                raise DiagnosedStopProvider(_fixed_primary_failure(error)) from None
             raise StopProvider("primary_attempt_failed_or_unconfirmed_no_retry") from None
         return finish,msg
 
