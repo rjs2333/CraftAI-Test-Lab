@@ -1,0 +1,29 @@
+name: CraftAI Lab offline contracts
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/craftai-lab-offline-contracts.yml'
+      - '.github/workflows/craftai-p0-real-model-same-world.yml'
+      - 'qa/bag-gap-protected/**'
+      - 'qa/cross-pack-blind/**'
+      - 'qa/p0-same-world/**'
+
+permissions:
+  contents: read
+
+jobs:
+  offline-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Test offline fixtures and model protocol without any provider
+        shell: bash
+        run: |
+          set -euo pipefail
+          clean=(env -i "HOME=$RUNNER_TEMP" PATH=/usr/bin:/bin LANG=C.UTF-8)
+          "${clean[@]}" /usr/bin/python3 -B -m unittest discover -v -s qa/cross-pack-blind -p 'test_*.py'
+          "${clean[@]}" /usr/bin/python3 -B -m unittest discover -v -s qa/p0-same-world -p 'test_*.py'
