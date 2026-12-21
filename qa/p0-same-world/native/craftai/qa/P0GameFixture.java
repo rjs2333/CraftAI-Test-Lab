@@ -53,6 +53,18 @@ public final class P0GameFixture {
                 && nonce.matches("[a-f0-9]{16}") && !location.isBlank(), "mode");
         NeoForge.EVENT_BUS.addListener(this::clientTick);
         NeoForge.EVENT_BUS.addListener(this::serverTick);
+        if(requireModel){
+            System.out.println("P0_LAUNCH witness_loaded");
+            var allowed=Path.of("/work/hmc/cache/natives");
+            boolean paths=List.of("java.library.path","jna.tmpdir","org.lwjgl.system.SharedLibraryExtractPath").stream()
+                    .allMatch(key->{
+                        try {
+                            var current=System.getProperty(key,"");
+                            return !current.isBlank() && Path.of(current).normalize().startsWith(allowed);
+                        } catch(RuntimeException invalid) {return false;}
+                    });
+            System.out.println("P0_LAUNCH "+(paths?"native_dirs_in_private_hmc":"native_dirs_other_or_missing"));
+        }
     }
 
     private void clientTick(ClientTickEvent.Post event) {
@@ -66,6 +78,7 @@ public final class P0GameFixture {
         }
         try {
             if (!entered && mc.screen instanceof TitleScreen) {
+                if(requireModel)System.out.println("P0_LAUNCH client_title");
                 game = Path.of(location);
                 need(game.isAbsolute() && game.equals(game.toRealPath())
                         && game.equals(mc.gameDirectory.toPath().toRealPath()), "game_path");
@@ -152,11 +165,8 @@ public final class P0GameFixture {
 
     private synchronized void fail(String phase, Exception error) {
         if (closing) return;
-        // Do not publish paths, owner IDs, working paths or arbitrary third-party log messages.
-        String message = error.getMessage();
-        String code = message == null ? "" : message.split(":",2)[0];
-        if (!code.matches("[a-zA-Z_0-9]{1,80}")) code = error.getClass().getSimpleName();
-        System.out.println("P0_HOST failed_" + phase + " " + code);
+        // Console forwarding permits only fixed phase names. No exception token is published.
+        System.out.println(phase.equals("client")?"P0_HOST failed_client":"P0_HOST failed_server");
         closing = true;
     }
 }

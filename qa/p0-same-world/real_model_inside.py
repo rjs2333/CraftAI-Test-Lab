@@ -1,6 +1,7 @@
 """Game boundary: this file runs only under the proven non-privileged chroot."""
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 WORK = Path("/work")
@@ -25,8 +26,16 @@ def enter(mode, outer, foreign, canary):
     need(not any(Path(p).exists() for p in ("/home/runner","/github","/run/docker.sock")))
     (WORK/"native-isolation-ok").write_bytes(b"mount-pid-net-ipc-uts-chroot-nonroot-noenv\n")
     if mode=="preflight":
+        # Probe the same display client and both JVM launchers without a Minecraft process.
+        # Passing only the earlier mount/proc checks did not exercise the actual Xvfb child.
+        cmd=("/usr/bin/xvfb-run","-a","-s","-screen 0 960x600x24 +extension GLX +render -noreset",
+             "/bin/bash","-ec",'test -n "$DISPLAY"; /jdk21/bin/java -version >/dev/null 2>&1; /jdk25/bin/java -version >/dev/null 2>&1')
+        subprocess.run(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                       timeout=20,check=True)
+        print("P0_LAUNCH keyless_xvfb_jdks_ready",flush=True)
         return
     need(mode=="game" and (WORK/"launch-in-chroot.sh").is_file())
+    print("P0_LAUNCH namespace_game_ready",flush=True)
     os.chdir(WORK)
     os.execve("/bin/bash",["bash","/work/launch-in-chroot.sh"],os.environ)
 
