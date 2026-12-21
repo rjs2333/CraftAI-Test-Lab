@@ -1,0 +1,45 @@
+{
+  "delivery": {
+    "sink": "iron_dust_order",
+    "item": "mekanism:dust_iron",
+    "target": 8,
+    "initial_count": 2,
+    "preexisting_in_flight": 2,
+    "player_added": 2,
+    "fresh_produced": 2
+  },
+  "diagnoses": [
+    {
+      "id": "changed_feed_cold",
+      "machine": "iron_a",
+      "operation": "mekanism:enriching",
+      "cause": "INPUT_MISMATCH",
+      "required_findings": ["INPUT_MISMATCH"],
+      "max_probes": 2
+    },
+    {
+      "id": "blocked_cold",
+      "machine": "iron_b",
+      "operation": "mekanism:enriching",
+      "cause": "OUTPUT_BLOCKED",
+      "required_findings": ["INPUT_CLEAR", "OUTPUT_BLOCKED"],
+      "max_probes": 2
+    },
+    {
+      "id": "blocked_revisit",
+      "machine": "iron_c",
+      "operation": "mekanism:enriching",
+      "cause": "OUTPUT_BLOCKED",
+      "required_findings": ["OUTPUT_BLOCKED"],
+      "max_probes": 1
+    },
+    {
+      "id": "revisit_counterexample",
+      "machine": "iron_d",
+      "operation": "mekanism:enriching",
+      "cause": "INPUT_MISMATCH",
+      "required_findings": ["OUTPUT_CLEAR", "INPUT_MISMATCH"],
+      "max_probes": 2
+    }
+  ]
+}
