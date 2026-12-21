@@ -29,6 +29,7 @@ final class P0NativeDispatch {
     private final IntegratedServer server;
     private final ServerPlayer owner;
     private final NumenPlayer body;
+    private final boolean bench;
     private int serial;
     private Active active;
 
@@ -48,6 +49,11 @@ final class P0NativeDispatch {
     }
 
     P0NativeDispatch(IntegratedServer server,ServerPlayer owner,NumenPlayer body) {
+        this(server,owner,body,false);
+    }
+
+    P0NativeDispatch(IntegratedServer server,ServerPlayer owner,NumenPlayer body,boolean bench) {
+        this.bench=bench;
         this.server=Objects.requireNonNull(server);
         this.owner=Objects.requireNonNull(owner);
         this.body=Objects.requireNonNull(body);
@@ -77,6 +83,7 @@ final class P0NativeDispatch {
                  "workshop.production.observe", "workshop.bag.gap" -> expected==null;
             case "numen.use.block", "workshop.delivery.feed", "workshop.delivery.advance" -> expected==Action.Kind.USE_BLOCK;
             case "workshop.delivery.take" -> expected==Action.Kind.TAKE;
+            case "numen.gui.move" -> bench && (expected==null || expected==Action.Kind.TAKE);
             default -> false;
         },"wrong_tool");
         check(lua!=null&&lua.length()<=2400,"lua_program_size");

@@ -1,0 +1,39 @@
+{
+  "grade": "publisher_release_and_recipe_source_only",
+  "shared": {
+    "minecraft": "1.21.1",
+    "loader": "neoforge-21.1.268",
+    "mekanism": {"project": 268560, "file": 7904058, "sha256": "004dbc9f3106f4d192aeaa1ee1190dd16ec9ca8059ed3d093b80034f4c574f43"},
+    "jei": {"project": 238222, "file": 9882346},
+    "machine": "mekanism:enrichment_chamber",
+    "type": "mekanism:enriching",
+    "tag": "c:dirty_dusts/iron",
+    "initial_raw": 8,
+    "target": 6
+  },
+  "base": {
+    "pack": "FTB Presents Direwolf20 1.21",
+    "version": "1.25.0",
+    "file": 10321888,
+    "release_url": "https://www.curseforge.com/minecraft/modpacks/ftb-presents-direwolf20-s14/files/10321888",
+    "archive_sha256": "2883c7b5525caa5695f3f256a639e118185336d40c7b45bca3a8040d9100eef6",
+    "recipe": "mekanism:processing/iron/dust/from_dirty_dust",
+    "input": "mekanism:dirty_dust_iron",
+    "input_per": 1,
+    "output": "mekanism:dust_iron",
+    "output_per": 1
+  },
+  "target": {
+    "pack": "All the Mods 10",
+    "version": "8.7",
+    "file": 10130060,
+    "release_url": "https://www.curseforge.com/minecraft/modpacks/all-the-mods-10/files/10130060",
+    "archive_sha256": "3eaae2c40ba2305f6892761f01ea66866fdd193edc4611c187514e26b2d41cce",
+    "alltheores": {"project": 405593, "file": 7825464, "sha256": "7de4018f8475874347bd8dc5b7551cad80c31446de8daae7c86aee5480f9c80a"},
+    "recipe": "alltheores:processing/iron/dust/from_dirty_dust",
+    "input": "alltheores:dirty_iron_dust",
+    "input_per": 4,
+    "output": "alltheores:iron_dust",
+    "output_per": 3
+  }
+}
