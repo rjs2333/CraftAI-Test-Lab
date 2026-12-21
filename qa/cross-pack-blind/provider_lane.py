@@ -51,14 +51,18 @@ def pick(message, finish):
     return call,dict(action=op,item=args["item"],count=args.get("count",0))
 
 
-def request_row(path, n):
+def request_row(path, n, *, memory=False):
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
     with os.fdopen(fd,"rb") as file:
         s=os.fstat(file.fileno())
         raw=file.read(4097)
         w.need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and 0<s.st_size==len(raw)<=4096,"cross_request_file")
     row=w.parse(raw)
-    w.fields(row,"id","state","last_result")
+    w.fields(row,"id","state","last_result",*(("arm","after_delivery") if memory else ()))
+    if memory:
+        w.need(row["arm"] in ("cold","warm1","warm2","changed")
+               and type(row["after_delivery"]) is bool
+               and (not row["after_delivery"] or row["arm"]=="cold"),"cross_memory_request_scope")
     state=row["state"]; res=row["last_result"]
     w.fields(state,"machine","energy","bag","input","output","chest")
     w.need(type(row["id"]) is int and row["id"]==n and type(state["machine"]) is str and len(state["machine"])<80
@@ -68,9 +72,17 @@ def request_row(path, n):
         w.need(type(stack) is dict and len(stack)<=2 and all(
             type(i) is str and len(i)<128 and re.fullmatch(ITEM,i) and w.integer(c,1,64) for i,c in stack.items()),"cross_stacks")
     if res:
-        if "status" in res:
+        if memory and res.get("source") in ("verified_note","stale_note"):
+            w.fields(res,"recipe","input_per","output","output_per","note_epoch","current_epoch","usable","source","call")
+            w.need(res["call"]==f"call{n-1}" and type(res["note_epoch"]) is int and res["note_epoch"]==0
+                   and type(res["current_epoch"]) is int and res["current_epoch"]==(row["arm"]=="changed")
+                   and type(res["usable"]) is bool and res["usable"]==(res["source"]=="verified_note")
+                   and res["usable"]==(res["note_epoch"]==res["current_epoch"])
+                   and all(type(res[k]) is str and len(res[k])<128 and re.fullmatch(ITEM,res[k]) for k in ("recipe","output"))
+                   and all(w.integer(res[k],1,64) for k in ("input_per","output_per")),"cross_memory_note_reply")
+        elif "status" in res:
             w.need(set(res)<= {"status","amount"} and
-                   res["status"] in ("observed","not_observed","not_available","confirmed") and
+                   res["status"] in (("observed","not_observed","not_available","confirmed","no_note","recheck_plan","need_current_evidence") if memory else ("observed","not_observed","not_available","confirmed")) and
                    ("amount" not in res or w.integer(res["amount"],1,8)),"cross_result")
         else:
             w.fields(res,"source","call","type","linked_input_tag","recipe","input_per","output","output_per")
@@ -80,7 +92,7 @@ def request_row(path, n):
                    and all(w.integer(res[k],1,64) for k in ("input_per","output_per")),"cross_recipe_reply")
             # Only the actual live result for a prior explicit lookup crosses into model messages.
             res={k:res[k] for k in ("type","recipe","input_per","output","output_per")}
-    return {"state":state,"last_result":res}
+    return {"state":state,"last_result":res} | ({k:row[k] for k in ("arm","after_delivery")} if memory else {})
 
 
 class Lane:

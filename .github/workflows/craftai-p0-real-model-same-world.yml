@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       assay:
-        description: Select the existing P0 test or the separate thin recipe migration pair
+        description: Select P0 delivery, thin cross-pack migration, or one-save recipe memory
         type: choice
-        options: [p0, cross-pack-thin]
+        options: [p0, cross-pack-thin, recipe-memory]
         default: p0
 
 permissions: {}
@@ -18,6 +18,7 @@ jobs:
     name: >-
       ${{ inputs.assay == 'cross-pack-thin'
           && 'Approve two thin saves — up to 7 calls per save, 14 total'
+          || inputs.assay == 'recipe-memory' && 'Approve one memory save — up to 14 calls'
           || 'Approve one P0 save — up to 7 calls' }}
     if: >-
       github.repository == 'rjs2333/CraftAI-Test-Lab' &&
@@ -32,11 +33,13 @@ jobs:
         run: >-
           printf '%s\n' "${{ inputs.assay == 'cross-pack-thin'
               && 'Approved two official-recipe thin saves, one per runner: up to 7 calls per save and 14 total. This step calls no model.'
+              || inputs.assay == 'recipe-memory'
+              && 'Approved one thin-save memory assay: up to 14 calls, no fallback. This step calls no model.'
               || 'Approved one P0 save: up to 7 calls. This step calls no model.' }}"
 
   primary:
     needs: approval
-    if: success() && needs.approval.result == 'success' && github.run_attempt == 1 && inputs.assay != 'cross-pack-thin'
+    if: success() && needs.approval.result == 'success' && github.run_attempt == 1 && inputs.assay == 'p0'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -163,11 +166,11 @@ jobs:
           retention-days: 7
   cross_pack:
     needs: approval
-    if: success() && needs.approval.result == 'success' && github.run_attempt == 1 && inputs.assay == 'cross-pack-thin'
+    if: success() && needs.approval.result == 'success' && github.run_attempt == 1 && (inputs.assay == 'cross-pack-thin' || inputs.assay == 'recipe-memory')
     strategy:
       fail-fast: false
       matrix:
-        variant: [base, target]
+        variant: ${{ fromJSON(inputs.assay == 'recipe-memory' && '["memory"]' || '["base","target"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -175,7 +178,7 @@ jobs:
     environment: mineai-test
     env:
       LIVE_APPROVAL: ${{ needs.approval.result }}
-      P0_PRIMARY_ATTEMPT_CAP: '7'
+      P0_PRIMARY_ATTEMPT_CAP: ${{ matrix.variant == 'memory' && '14' || '7' }}
       CROSS_VARIANT: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -250,7 +253,8 @@ jobs:
           [[ "${RUNNER_DEBUG:-0}" != '1' && "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]
           [[ "$GITHUB_REF" == 'refs/heads/main' && "$GITHUB_RUN_ATTEMPT" == '1' ]]
           [[ "$GITHUB_SHA" == "$GITHUB_WORKFLOW_SHA" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          [[ "$LIVE_APPROVAL" == 'success' && "$P0_PRIMARY_ATTEMPT_CAP" == '7' ]]
+          [[ "$LIVE_APPROVAL" == 'success' ]]
+          case "$CROSS_VARIANT:$P0_PRIMARY_ATTEMPT_CAP" in base:7|target:7|memory:14) ;; *) exit 1 ;; esac
           [[ ! -v APPROVED_PRIMARY_URL && ! -v APPROVED_PRIMARY_MODEL && ! -v APPROVED_PRIMARY_KEY ]]
           [[ "$(git -C .p0-product rev-parse 'HEAD^{tree}')" == '39cd835dbbd681dad0af04cbee3a043c00466964' ]]
           /usr/bin/python3 -B -m unittest discover -s qa/cross-pack-blind -p 'test_*.py'

@@ -23,10 +23,10 @@ def dump(out, payload):
         json.dump(payload,handle,separators=(",",":"))
 
 
-def fixture(game, variant, release=None):
+def fixture(game, variant, release=None, *, memory=False):
     spec=TRUTH[variant]
     dump(game/"cross-pack-fixture.json",{k:spec[k] for k in ("recipe","input","input_per","output","output_per")} |
-         {"variant":variant,"pack_file":spec["file"]})
+         {"variant":variant,"pack_file":spec["file"]} | ({"memory":True} if memory else {}))
     if variant=="base":
         return
     original=TRUTH["base"]["recipe"]
