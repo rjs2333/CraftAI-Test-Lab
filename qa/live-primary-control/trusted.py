@@ -9,8 +9,8 @@ import subprocess
 import sys
 from urllib.parse import urlsplit
 
-GAME_SHA="e53f5d469245aa50e8d54bc6070bde4112e49b5c"
-GAME_TREE="b6065478eb51445882ce7d317b802a38a809e4c9"
+GAME_SHA="9f2ae14baa4cfc6d62210a3f80e6619961d6bbf9"
+GAME_TREE="ac6cc67948087431893381f44462fca239efdb0a"
 HOST_REPO="rjs2333/CraftAI-Test-Lab"
 WORKFLOW=HOST_REPO+"/.github/workflows/craftai-live-enrichment-primary.yml@refs/heads/main"
 ENTRY="qa/enrichment-primary-live/"

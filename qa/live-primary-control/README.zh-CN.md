@@ -1,6 +1,6 @@
 # 单目标真模型：独立可信 Test-Lab 控制侧
 
-候选只供审查，未发布、未授权、未派发。游戏版本不是 workflow 输入选择项：控制代码独立固定 CraftAI commit e53f5d4… 和 tree b606547…，GitHub 的输入必须与这两者及当前 Test-Lab 受评审提交一致。先只获取固定对象，验证类型和精确 tree，再做 checkout；核对完整 tracked 内容、权限、禁止额外文件、受审入口的 SHA256；此时还没有任何 API Secret。无 Key 准备阶段结束后，再独立回读源树和四个 JAR、HeadlessMC、17 build pins、启动版本 seed、启动配置与复制进隔离环境的源码；第三次在 trusted final entry 中重核，核好才交给已证明是该树的 Python。没有依赖被执行的游戏脚本报告自己的 SHA，也不把审批当代码签名。
+此工作流仅手动启动。游戏版本不是 workflow 输入选择项：控制代码独立固定 CraftAI commit 9f2ae14… 和 tree ac6cc67…，GitHub 的输入必须与这两者及当前 Test-Lab 受评审提交一致。先只获取固定对象，验证类型和精确 tree，再做 checkout；核对完整 tracked 内容、权限、禁止额外文件、受审入口的 SHA256；此时还没有任何 API Secret。无 Key 准备阶段结束后，再独立回读源树和四个 JAR、HeadlessMC、17 build pins、启动版本 seed、启动配置与复制进隔离环境的源码；第三次在 trusted final entry 中重核，核好才交给已证明是该树的 Python。没有依赖被执行的游戏脚本报告自己的 SHA，也不把审批当代码签名。
 
 游戏继续使用 R3 真 PID/mount/net/F8、SDK、F7 和双独立关档；模型只见宿主短期业务投影。第一次是原生前置已到而主人尚未批准时，给一句自然目标和唯一 auto 的只读工具；第二次在真实回执和原生关闭双核完成后，只给同次回执及一种无材料提示的 JSON 格式。最终只接受唯一 material 键、实际原料注册名精确匹配，不给否定/额外文字加分。主用 API 请求上限是两次各一次排他 claim，R3 时间/封闭证据不能冒充本次真实调用。
 
