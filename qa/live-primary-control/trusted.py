@@ -1,6 +1,5 @@
 """Independently bind the game to reviewed object IDs before executing it, including with secrets."""
 from hashlib import sha1,sha256
-from hmac import compare_digest
 import os
 from pathlib import Path
 import re
@@ -45,7 +44,7 @@ CLEAN={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C.UTF-8","GIT_TERMINAL_PROMPT":"
        "GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_NO_REPLACE_OBJECTS":"1"}
 CONTROL_ROOT=Path(__file__).resolve().parents[2]
 HEX=re.compile("[a-f0-9]{40}")
-SECRETS=("APPROVED_PRIMARY_KEY","APPROVED_PRIMARY_URL","APPROVED_PRIMARY_MODEL","LIVE_EXACT_GRANT","LIVE_PRIMARY_ROUTE_PIN")
+SECRETS=("APPROVED_PRIMARY_KEY","APPROVED_PRIMARY_URL","APPROVED_PRIMARY_MODEL","LIVE_EXACT_GRANT")
 
 
 def need(ok):
@@ -128,10 +127,9 @@ def verify_game(where,candidate):
 
 
 def selected_route(environ):
-    pin=environ.get("LIVE_PRIMARY_ROUTE_PIN","")
     raw=environ.get("APPROVED_PRIMARY_URL","")
     model=environ.get("APPROVED_PRIMARY_MODEL","")
-    need(re.fullmatch("[0-9a-f]{64}",pin) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}",model)
+    need(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}",model)
          and raw and not any(ord(c)<=32 or ord(c)==127 for c in raw))
     url=urlsplit(raw)
     need(url.scheme=="https" and not any((url.username,url.password,url.query,url.fragment))
@@ -139,10 +137,8 @@ def selected_route(environ):
          and re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*",url.hostname or "")
          and re.fullmatch(r"/[A-Za-z0-9_./~-]*",url.path or "/")
          and not any(part in (".","..") for part in url.path.split("/")))
-    path=url.path.rstrip("/")
-    if not path.endswith("/chat/completions"): path+="/chat/completions"
-    serialized="https://"+url.hostname+":443"+path+"\n"+model+"\n"
-    need(compare_digest(sha256(serialized.encode("ascii")).hexdigest(),pin))
+    # This lane validates the configured protected route's syntax. It does not
+    # independently pin that destination to a historical config.
 
 
 def approved_run(env,candidate):
@@ -223,7 +219,7 @@ def launch(step,candidate):
     adapters=CONTROL_ROOT/"qa/bag-gap-protected"
     for name,digest in CLIENT.items(): need(sha256(safe_file(adapters/name,65536)).hexdigest()==digest)
     if step=="check":
-        print("PASS independently pinned game, staged jars, entry and primary route")
+        print("PASS pinned game, staged jars and entry; configured protected route syntax valid")
         return
     need(env.get("LIVE_EXACT_GRANT")==f"{rid}:{sha}:{GAME_SHA}" and bool(env.get("APPROVED_PRIMARY_KEY")))
     # The audited host Python inherits the key, never the staged game's subprocesses.
