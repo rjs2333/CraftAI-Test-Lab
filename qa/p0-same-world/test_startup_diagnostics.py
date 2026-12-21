@@ -85,12 +85,30 @@ class StartupDiagnostic(unittest.TestCase):
             self.assertEqual(launcher.enter("preflight","a,b,c,d,e","5","/hidden"),0)
             self.assertEqual(launcher.enter("game","a,b,c,d,e","5","/hidden"),0)
         probe,game=run.call_args_list
-        self.assertIn("/jdk21/bin/java -version",probe.args[0][-1])
-        self.assertIn("/jdk25/bin/java -version",probe.args[0][-1])
-        self.assertNotIn("headlessmc",probe.args[0][-1])
+        self.assertEqual(probe.args[0],("/usr/bin/true",))
         self.assertEqual(probe.kwargs,{"post_ready_timeout":4})
         self.assertEqual(game.args[0][0],"/bin/bash")
         self.assertEqual(game.kwargs,{})
+
+    def test_keyless_noop_requires_the_actual_display_child_checks(self):
+        # Substitute only the X server readiness handoff; execute the real Bash
+        # child path and the actual one-shot Unix binary, never Java or a game.
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            auth=root/"xauthority"
+            auth.write_text("synthetic")
+            popen=launcher.subprocess.Popen
+            for display,authority,want in ((":501",auth,0),("",auth,1),(":501",root/"missing",1)):
+                def run_child(cmd,**kw):
+                    child=list(cmd[cmd.index("/bin/bash"):])
+                    self.assertEqual(child[-1],"/usr/bin/true")
+                    return popen(child,cwd=root,stdin=launcher.subprocess.DEVNULL,
+                                 env={**kw["env"],"DISPLAY":display,"XAUTHORITY":str(authority)})
+                with patch.object(launcher.subprocess,"Popen",side_effect=run_child), \
+                     patch.object(launcher,"marker") as progress:
+                    self.assertEqual(launcher.run_display(launcher.DISPLAY_ONLY,budget=1,post_ready_timeout=1),want)
+                self.assertEqual([c.args[0] for c in progress.call_args_list],
+                                 ["display_supervisor_started"] + ([] if want==0 else ["xvfb_exited_before_ready"]))
 
     def test_xvfb_subprocess_uses_private_display_and_propagates_real_child_status(self):
         child=Mock()

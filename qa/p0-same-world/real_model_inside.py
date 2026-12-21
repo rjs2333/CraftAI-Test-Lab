@@ -14,8 +14,10 @@ DISPLAY_ARGS = ("-a", "-s", "-screen 0 960x600x24 -nolisten tcp +extension GLX +
 DISPLAY_ENV = {"HOME":"/work","PATH":"/jdk21/bin:/usr/bin:/bin","LANG":"C.UTF-8",
                "JAVA_HOME":"/jdk21","HMC_FILES_LOCATION":"/work/hmc","LIBGL_ALWAYS_SOFTWARE":"1",
                "GITHUB_ACTIONS":"true","CI":"true"}
-PROBE = ("/bin/bash","-ec",
-         "/jdk21/bin/java -version >/dev/null 2>&1; /jdk25/bin/java -version >/dev/null 2>&1")
+# Xvfb invokes this fixed no-op only after its ready signal and the wrapper's
+# local display/auth checks. The actual game child probes the mounted JVMs;
+# no duplicate cold Java startup is needed in the no-Key eligibility check.
+DISPLAY_ONLY = ("/usr/bin/true",)
 
 
 def marker(name):
@@ -84,9 +86,9 @@ def enter(mode, outer, foreign, canary):
     (WORK/"native-isolation-ok").write_bytes(b"mount-pid-net-ipc-uts-chroot-nonroot-noenv\n")
     need(os.getpid()==1)
     if mode=="preflight":
-        code=run_display(PROBE,post_ready_timeout=4)
+        code=run_display(DISPLAY_ONLY,post_ready_timeout=4)
         if code==0:
-            marker("keyless_xvfb_jdks_ready")
+            marker("keyless_xvfb_ready")
         return code
     launch=WORK/"launch-hmc-in-chroot.sh"
     need(mode=="game" and launch.is_file())
