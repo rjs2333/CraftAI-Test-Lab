@@ -1,0 +1,107 @@
+name: CraftAI four memory episodes — keyless QA
+on:
+  push:
+    branches:
+      - qa/same-save-recipe-memory
+    paths:
+      - .github/workflows/craftai-memory-smoke-qa.yml
+      - qa/cross-pack-blind/**
+      - qa/p0-same-world/**
+permissions:
+  contents: read
+concurrency:
+  group: craftai-recipe-memory-keyless-qa
+  cancel-in-progress: false
+jobs:
+  native-keyless:
+    if: github.repository == 'rjs2333/CraftAI-Test-Lab' && github.ref == 'refs/heads/qa/same-save-recipe-memory'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: 78af5cae10a184af2d9ffbb28530cba693bc33d3
+          path: .p0-product
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: 74bd041e0f448aa36547c1138e3b723f2d83f7bb
+          path: .p0-kit
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: 2c61f63c0780485088d82d171978eda1c210a643
+          path: .p0-nbt
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          java-version: |
+            21
+            25
+          distribution: temurin
+      - name: Prepare existing software-rendering dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          required=(xvfb xauth xdotool x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers)
+          installed() {
+            [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" == 'install ok installed' ]]
+          }
+          missing=()
+          for package in "${required[@]}"; do
+            if ! installed "$package"; then missing+=("$package"); fi
+          done
+          if (("${#missing[@]}" == 0)); then
+            echo 'PASS p0_render_dependencies already_installed'
+            exit 0
+          fi
+
+          # Only the runner image's signed Ubuntu archive is needed for these packages.
+          # Keep the runner's apt configuration and other repository lists untouched.
+          scratch="$(mktemp -d /tmp/craftai-ubuntu-apt.XXXXXXXX)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          chmod 0755 "$scratch"
+          mkdir "$scratch/empty"
+          keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+          test -r "$keyring"
+          for suite in noble noble-updates noble-security; do
+            printf 'deb [signed-by=%s] http://us-west-2.ec2.archive.ubuntu.com/ubuntu %s main universe\n' \
+              "$keyring" "$suite"
+          done > "$scratch/ubuntu.list"
+          apt_options=(-o "Dir::Etc::sourcelist=$scratch/ubuntu.list" -o "Dir::Etc::sourceparts=$scratch/empty"
+                       -o APT::Get::List-Cleanup=0 -o Acquire::Languages=none)
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends -- "${missing[@]}"
+          for package in "${missing[@]}"; do installed "$package"; done
+          echo 'PASS p0_render_dependencies installed'
+
+      - name: Verify unit contracts and the inherited game boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" == "$GITHUB_WORKFLOW_SHA" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ ! -v APPROVED_PRIMARY_URL && ! -v APPROVED_PRIMARY_MODEL && ! -v APPROVED_PRIMARY_KEY ]]
+          /usr/bin/python3 -B -m unittest discover -s qa/cross-pack-blind -p 'test_*.py'
+          exec /usr/bin/python3 -IB -c 'import runpy,sys; sys.path.insert(0,"qa/p0-same-world"); runpy.run_path("qa/p0-same-world/run-github.py",run_name="__main__")' --isolation-preflight             --product "$PWD/.p0-product" --kit "$PWD/.p0-kit" --nbt "$PWD/.p0-nbt"             --tmp "$RUNNER_TEMP" --report "$RUNNER_TEMP/memory-scripted.json"
+      - name: Four live episodes, one save, zero models
+        id: native
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ ! -v APPROVED_PRIMARY_URL && ! -v APPROVED_PRIMARY_MODEL && ! -v APPROVED_PRIMARY_KEY ]]
+          exec /usr/bin/timeout --kill-after=15s 32m /usr/bin/python3 -IB -c 'import runpy,sys; sys.path.insert(0,"qa/cross-pack-blind"); runpy.run_path("qa/cross-pack-blind/run_thin.py",run_name="__main__")'             --variant memory --scripted --product "$PWD/.p0-product" --kit "$PWD/.p0-kit" --nbt "$PWD/.p0-nbt"             --tmp "$RUNNER_TEMP" --report "$RUNNER_TEMP/memory-scripted.json"
+      - name: Publish only the fixed-schema smoke result
+        if: ${{ !cancelled() && (steps.native.outcome == 'success' || steps.native.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: craftai-memory-scripted-native-evidence
+          path: ${{ runner.temp }}/memory-scripted.json
+          if-no-files-found: ${{ steps.native.outcome == 'success' && 'error' || 'warn' }}
+          retention-days: 7
