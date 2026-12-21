@@ -58,6 +58,7 @@ jobs:
           repository: rjs2333/CraftAI-World
           ref: 3f79fab0494de8da0737dc442068f7083be35f12
           path: .p0-world
+          token: ${{ secrets.CRAFTAI_WORLD_READ_TOKEN }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
