@@ -143,7 +143,7 @@ class ModelLane:
             self.error = err if err in {"model_no_tool", "model_not_one_tool", "model_wrong_tool",
                 "model_wrong_action", "model_body_cap", "wrong_or_unreported_model",
                 "usage_missing_or_out_of_bound", "one_primary_attempt_not_delivered_or_unconfirmed",
-                "primary_did_not_return_200", "model_snapshot"} else "model_broker_failure"
+                "primary_did_not_return_200", "model_snapshot", "previous_world_receipt_missing"} else "model_broker_failure"
 
 
     def final(self, report):

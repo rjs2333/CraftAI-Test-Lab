@@ -168,5 +168,44 @@ public final class P0GameFixture {
         // Console forwarding permits only fixed phase names. No exception token is published.
         System.out.println(phase.equals("client")?"P0_HOST failed_client":"P0_HOST failed_server");
         closing = true;
+        if(requireModel && game!=null) {
+            var values=new java.util.LinkedHashMap<String,Object>();
+            values.put("side",phase.equals("client")?"client":"server");
+            values.put("assertion",failureCategory(error));
+            // Never query mutable game objects from the client thread.
+            if(phase.equals("server") && tail!=null)values.putAll(tail.failureState());
+            else values.putAll(java.util.Map.of("stage","HOST_SETUP","requested_action","NONE",
+                    "verified_actions",List.of(),"chest_total",-1,"companion_stock",-1));
+            try {
+                Files.writeString(game.resolve("p0-game-failure.json"),new com.google.gson.Gson().toJson(values),
+                        java.nio.file.StandardOpenOption.CREATE_NEW,java.nio.file.StandardOpenOption.WRITE);
+            } catch(java.io.IOException ignored) {
+                // An unavailable witness is never promoted to a partial proof.
+            }
+        }
+    }
+
+    private static String failureCategory(Throwable error) {
+        for(int i=0;error!=null&&i<4;i++,error=error.getCause()){
+            var msg=error.getMessage();
+            if(msg==null)continue;
+            switch(msg){
+                case "p0_runtime_fresh_feed_choice_missing": return "model_feed_not_authorized";
+                case "p0_model_deadline": return "model_decision_deadline";
+                case "p0_model_did_not_choose_applicable_tool": return "model_wrong_action";
+                case "p0_runtime_unproven_next_step": return "no_supported_next_action";
+                case "p0_runtime_world_movement_receipt", "p0_world_world_result": return "world_receipt_rejected";
+                case "p0_replan_before_fresh", "p0_fresh_recipe": return "fresh_feed_readback_precondition";
+                case "p0_native_input_not_observed": return "fresh_input_not_observed";
+                case "p0_take_provenance", "p0_native_take_not_observed": return "take_readback_mismatch";
+                case "p0_native_companion_transfer": return "put_readback_mismatch";
+                case "p0_batch_order": return "machine_batch_order";
+                case "p0_live_final_box": return "final_box_readback";
+                case "scene_timeout": return "fixture_deadline";
+            }
+            if(msg.matches("p0_live_action_timeout:(TAKE_READY|DEPOSIT|FEED_FRESH)"))return "native_action_deadline";
+            if(msg.matches("p0_wrong_delivery_choice:(WAIT|TAKE_READY|DEPOSIT|FEED_FRESH|GOAL_MET) expected:(WAIT|TAKE_READY|DEPOSIT|FEED_FRESH|GOAL_MET)"))return "fixture_unexpected_action";
+        }
+        return "unexpected_failure";
     }
 }

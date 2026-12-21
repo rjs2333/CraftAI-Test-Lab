@@ -45,6 +45,7 @@ public final class P0OneWorldHook {
     private DeliveryAction waitingAction;
     private Phase afterCompletion;
     private long actionDue;
+    private final java.util.ArrayList<String> nativeVerifiedMoves = new java.util.ArrayList<>();
     private final java.util.Set<String> completedNativeActions = new java.util.HashSet<>();
     private final java.util.ArrayList<Map<String,Object>> diagnosisReceipts = new java.util.ArrayList<>();
 
@@ -76,6 +77,7 @@ public final class P0OneWorldHook {
                 ||!completedNativeActions.add(receipt.nativeReceiptId()))
             throw new IllegalStateException("p0_native_action_not_accepted:"+waitingAction);
         verify.run();
+        nativeVerifiedMoves.add(waitingAction.name());
         phase=afterCompletion;waiting=null;verify=null;
     }
 
@@ -145,6 +147,15 @@ public final class P0OneWorldHook {
             case COMPLETE -> { return true; }
         }
         return phase==Phase.COMPLETE;
+    }
+
+    Map<String,Object> failureState() {
+        var values=new java.util.LinkedHashMap<String,Object>();
+        values.put("stage",phase.name());
+        values.put("requested_action",phase==Phase.AWAIT_ACTION?waitingAction.name():"NONE");
+        values.put("verified_actions",List.copyOf(nativeVerifiedMoves));
+        values.putAll(scene.failureBalances());
+        return values;
     }
 
     /** Snapshot only once the fixture is done; the host must add independently loaded save proof. */

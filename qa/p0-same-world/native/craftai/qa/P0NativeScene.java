@@ -144,6 +144,12 @@ public final class P0NativeScene {
         for(int i=0;i<chest.getContainerSize();i++) total+=amount(chest.getItem(i),ironDust);
         return total;
     }
+    Map<String,Integer> failureBalances() {
+        int chestCount=-1, companionCount=-1;
+        try {chestCount=stock();} catch(RuntimeException unavailable) {}
+        try {bound();companionCount=count(companion);} catch(RuntimeException unavailable) {}
+        return Map.of("chest_total",chestCount,"companion_stock",companionCount);
+    }
     private static int amount(ItemStack stack,Item item) {
         return stack.is(item) && ItemStack.isSameItemSameComponents(stack,new ItemStack(item))?stack.getCount():0;
     }

@@ -90,11 +90,12 @@ jobs:
           [[ "$(git -C .p0-world rev-parse HEAD)" == '3f79fab0494de8da0737dc442068f7083be35f12' ]]
           [[ "$(git -C .p0-world rev-parse 'HEAD^{tree}')" == 'cfafb1baafe16470ab703f307383f5640603d6d9' ]]
           [[ -f .p0-world/scripts/p0-world-model-runner.mjs && ! -L .p0-world/scripts/p0-world-model-runner.mjs ]]
-          CRAFTAI_TEST_WORLD="$PWD/.p0-world" /usr/bin/python3 -B -m unittest discover -s qa/p0-same-world -p 'test_*.py'
+          CRAFTAI_TEST_KIT="$PWD/.p0-kit" CRAFTAI_TEST_WORLD="$PWD/.p0-world" /usr/bin/python3 -B -m unittest discover -s qa/p0-same-world -p 'test_*.py'
           exec /usr/bin/python3 -IB -c 'import runpy,sys; sys.path.insert(0,"qa/p0-same-world"); runpy.run_path("qa/p0-same-world/run-github.py",run_name="__main__")' --isolation-preflight \
             --product "$PWD/.p0-product" --kit "$PWD/.p0-kit" --nbt "$PWD/.p0-nbt" --world "$PWD/.p0-world" \
             --tmp "$RUNNER_TEMP" --report "$RUNNER_TEMP/p0-primary-evidence.json"
       - name: Run the isolated provider and one native game, at most seven HTTP attempts
+        id: native_game
         if: success() && steps.isolate.outcome == 'success'
         env:
           P0_ISOLATION_PREFLIGHT: ${{ steps.isolate.outcome }}
@@ -106,10 +107,11 @@ jobs:
           exec /usr/bin/timeout --kill-after=15s 32m /usr/bin/python3 -IB -c 'import runpy,sys; sys.path.insert(0,"qa/p0-same-world"); runpy.run_path("qa/p0-same-world/run-github.py",run_name="__main__")' --real-model \
             --product "$PWD/.p0-product" --kit "$PWD/.p0-kit" --nbt "$PWD/.p0-nbt" --world "$PWD/.p0-world" \
             --tmp "$RUNNER_TEMP" --report "$RUNNER_TEMP/p0-primary-evidence.json"
-      - name: Upload only the fixed-schema native closeout and model summary
+      - name: Upload fixed-schema native closeout or failure evidence
+        if: ${{ !cancelled() && (steps.native_game.outcome == 'success' || steps.native_game.outcome == 'failure') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: craftai-p0-protected-single-save-evidence
           path: ${{ runner.temp }}/p0-primary-evidence.json
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.native_game.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7

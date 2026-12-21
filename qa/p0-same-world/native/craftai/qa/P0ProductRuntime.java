@@ -45,6 +45,8 @@ public final class P0ProductRuntime implements P0OneWorldHook.Runtime {
     private JsonObject receipt;
     private long invalidAfter = -1;
     private int putCount;
+    private long freshFeedReceiptTick=-1;
+    private boolean freshFeedRequested;
     private final java.util.ArrayList<Map<String,Object>> actionProof = new java.util.ArrayList<>();
 
     public P0ProductRuntime(IntegratedServer server, ServerPlayer owner, NumenPlayer body) {
@@ -155,9 +157,17 @@ public final class P0ProductRuntime implements P0OneWorldHook.Runtime {
             invalidAfter=now+4;
             return DeliveryAction.WAIT;
         }
-        if(stock==6 && qty(input,"quantity")==0 && qty(output,"quantity")==0
-                && "no_progress_recorded".equals(str(evidence,"batch_state")) && inventory(FEED)==1)
-            return DeliveryAction.FEED_FRESH;
+        // Tick immediately after a proven input transfer can still have zero recorded
+        // progress. Wait briefly only while that exact newly placed ingredient remains.
+        if(freshFeedReceiptTick>=0 && now-freshFeedReceiptTick<=80 && stock==6
+                && qty(input,"quantity")==1 && FEED.equals(str(input,"item"))
+                && ready==0 && carrying==0 && feed==0) {
+            invalidAfter=now+4;
+            return DeliveryAction.WAIT;
+        }
+        if(freshFeedReceiptTick<0 && stock==6 && qty(input,"quantity")==0 && ready==0
+                && "no_progress_recorded".equals(str(evidence,"batch_state")) && feed==1)
+            return select(DeliveryAction.FEED_FRESH,stock,ready,carrying,feed);
         throw new IllegalStateException("p0_runtime_unproven_next_step");
     }
 
@@ -185,9 +195,15 @@ public final class P0ProductRuntime implements P0OneWorldHook.Runtime {
                 .thenApply(response->movement(response,DeliveryAction.TAKE_READY,"taken",2,2,0,0,2));
     }
     @Override public CompletableFuture<Completion> feedNativeMachine() {
-        if(world!=null)return actualWorld("feed",DeliveryAction.FEED_FRESH,"fed",1);
-        return open(machine).thenCompose(ignored->wire.call("workshop.delivery.feed",args,Action.Kind.USE_BLOCK,machine))
+        need(!freshFeedRequested && (model==null || model.feedAuthorized()),"fresh_feed_choice_missing");
+        freshFeedRequested=true;
+        var pending=world!=null ? actualWorld("feed",DeliveryAction.FEED_FRESH,"fed",1)
+                : open(machine).thenCompose(ignored->wire.call("workshop.delivery.feed",args,Action.Kind.USE_BLOCK,machine))
                 .thenApply(response->movement(response,DeliveryAction.FEED_FRESH,"fed",1,0,1,1,0));
+        return pending.thenApply(receipt->{
+            freshFeedReceiptTick=scene.tick();
+            return receipt;
+        });
     }
     @Override public CompletableFuture<Completion> putIntoNativeChest() {
         int before=qty(receipt,"quantity");

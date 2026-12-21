@@ -18,6 +18,7 @@ final class P0ModelGate {
     private int commands;
     private long deadline;
     private boolean offered;
+    private String lastAccepted;
 
     P0ModelGate(Path lane){this.lane=lane;}
 
@@ -38,6 +39,8 @@ final class P0ModelGate {
     }
 
     boolean completed(){return commands==6;}
+
+    boolean feedAuthorized(){return commands==4 && "feed".equals(lastAccepted);}
 
     private boolean accept(String want,int stock,int output,int bag,int feed) {
         int i=commands+1;
@@ -62,7 +65,7 @@ final class P0ModelGate {
                     !result.get("tool").getAsString().equals("craftai_delivery") ||
                     !result.get("action").getAsString().equals(want))
                 throw new IllegalStateException("p0_model_did_not_choose_applicable_tool");
-            commands++;offered=false;
+            commands++;offered=false;lastAccepted=want;
             return true;
         } catch(IOException ex) {throw new UncheckedIOException("p0_model_io",ex);}
     }
