@@ -1,0 +1,61 @@
+name: CraftAI one protected primary text contract
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Exact independently reviewed Test-Lab main commit
+        required: true
+        type: string
+      contract_budget_approved:
+        description: Existing primary hard cap and one short request confirmed
+        required: true
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: craftai-primary-text-contract
+  cancel-in-progress: false
+jobs:
+  gate:
+    if: >-
+      github.repository == 'rjs2333/CraftAI-Test-Lab' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && inputs.contract_budget_approved && inputs.reviewed_commit == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    environment: mineai-proof-approval
+    steps:
+      - run: printf '%s\n' 'Exact contract plan approved; zero requests here.'
+  contract:
+    needs: gate
+    if: success() && needs.gate.result == 'success' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    environment: mineai-test
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout before exposing the primary
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "${RUNNER_DEBUG:-0}" != "1"
+      - name: Perform one approved text contract, without game or tools
+        env:
+          APPROVED_PRIMARY_URL: ${{ secrets.MINEAI_PROTECTED_BASE_URL }}
+          APPROVED_PRIMARY_MODEL: ${{ secrets.MINEAI_PROTECTED_MODEL }}
+          APPROVED_PRIMARY_KEY: ${{ secrets.MINEAI_API_KEY }}
+          OPERATOR_CONTRACT_RUN_GRANT: ${{ secrets.MINEAI_PRIMARY_CONTRACT_RUN_GRANT }}
+          OPERATOR_CONTRACT_BUDGET_APPROVED: ${{ inputs.contract_budget_approved }}
+          APPROVED_REVIEWED_SHA: ${{ inputs.reviewed_commit }}
+          OPERATOR_APPROVAL_GATE: ${{ needs.gate.result }}
+        shell: bash
+        run: |
+          umask 077
+          timeout --kill-after=5s 45s python3 -IB qa/primary-contract/probe.py "$RUNNER_TEMP/craftai-primary-contract.once"
