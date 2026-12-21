@@ -105,12 +105,13 @@ def stage_log(stage, proc, home, **kwargs):
     require(result.returncode==0,stage)
     print("PASS "+stage,flush=True)
 
-def host_state(path):
-    if path.is_file():
-        for line in path.read_text(errors="replace").splitlines():
-            match=re.search(r"P0_HOST (open_world|same_body_and_save|delivery_order_bound|save_written|failed_(?:client|server) [a-zA-Z0-9_]{1,80})$",line)
-            if match:
-                print("P0_HOST "+match[1],flush=True)
+def host_state(path,root):
+    from startup_diagnostics import bounded_log
+    for line in bounded_log(path,root=root).splitlines():
+        match=re.search(r"P0_HOST (open_world|same_body_and_save|delivery_order_bound|save_written|failed_(?:client|server))$",line)
+        if match:
+            print("P0_HOST "+match[1],flush=True)
+
 
 def artifact(report, bundle, product, witness, target, current_ref, model=None, world=None, world_ref=None):
     # Known test counters/readings only. No console, worlds, IDs, paths, or credentials in artifact uploads.
@@ -301,7 +302,10 @@ def run(args):
                         "GITHUB_ACTIONS":"true","CI":"true"}
             inside_command=[str(arg).replace(str(j25),"/jdk25/bin/java").replace(str(home),"/work")
                             for arg in command]
-            script_for(home/"launch-in-chroot.sh",inside_env,inside_command)
+            from startup_diagnostics import xvfb_child
+            xvfb_child(home/"launch-hmc-in-chroot.sh",inside_command[4:])
+            script_for(home/"launch-in-chroot.sh",inside_env,
+                       inside_command[:4]+["/bin/bash","/work/launch-hmc-in-chroot.sh"])
             canary=external_canary(home.parent)
             keyless=envelope(home/"namespace-launch.sh",home,j21,j25,mode="game",canary=canary)
             script_for(launch,env,[str(keyless)])
@@ -319,18 +323,41 @@ def run(args):
             if model:model.end()
             if world:world.end()
         quiet=proof_present(proof)
-        host_state(ln)
+        host_state(ln,home)
+        def startup_summary(saved):
+            if model:
+                from startup_diagnostics import emit,bounded_log
+                native_proof=(bounded_log(home/"native-isolation-ok",root=home) ==
+                              "mount-pid-net-ipc-uts-chroot-nonroot-noenv\n")
+                emit((ln,game/"logs/latest.log",game/"logs/debug.log",hmc/"logs/latest.log"),
+                     session=status,actual_isolation=native_proof and alive(canary,home.parent),root=home,
+                     external_canary=alive(canary,home.parent),
+                     model_attempts=model.started,model_accepted=len(model.decisions),
+                     world_calls=len(world.records) if world else 0,save_verified=saved)
+        if not quiet or status!="normal":
+            startup_summary(False)
         require(quiet and status=="normal","client_session_"+status)
         if world:
+            if world.error is not None or len(world.records)!=6:
+                startup_summary(False)
             require(world.error is None,"world_"+(world.error or "unknown"))
             require(len(world.records)==6,"world_tool_count")
         if model:
+            if not (proved(home) and alive(canary,home.parent)):
+                startup_summary(False)
             require(proved(home) and alive(canary,home.parent),"p0_game_isolation_proof_missing")
+            if model.error is not None or model.started!=6 or len(model.decisions)!=6:
+                startup_summary(False)
             require(model.error is None,"primary_"+(model.error or "unknown"))
             require(model.started==6 and len(model.decisions)==6,"primary_model_attempts")
         from native_closeout import close_workshop
         bundle=game/"p0-native-bundle.json"
-        report=close_workshop(kit,stage,game,nonce,bundle,proof)
+        try:
+            report=close_workshop(kit,stage,game,nonce,bundle,proof)
+        except Exception:
+            startup_summary(False)
+            raise
+        startup_summary(True)
         artifact(report,bundle,product,witness,args.report,committed,model,world,world_ref)
         print("PASS native_p0_shared_save_closeout",flush=True)
     finally:
