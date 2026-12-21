@@ -1,6 +1,9 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock,patch
+
+import real_model_inside as launcher
 
 from startup_diagnostics import bounded_log,report,xvfb_child
 
@@ -59,31 +62,83 @@ class StartupDiagnostic(unittest.TestCase):
             self.assertEqual(clean.getvalue().splitlines(),
                              ["P0_HOST failed_client","P0_HOST open_world"])
 
-    def test_keyless_preflight_uses_xvfb_and_both_java_probes_but_not_minecraft(self):
-        import ast
-        from unittest.mock import patch
-        path=Path(__file__).with_name("real_model_inside.py")
-        # Replace actual namespace file IO in this unit; verify the exact command can only probe.
-        tree=ast.parse(path.read_text())
-        fun=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="enter")
-        branch=next(node for node in fun.body if isinstance(node,ast.If) and
-                    ast.unparse(node.test)=="mode == 'preflight'")
-        scope={}
-        ast.fix_missing_locations(module:=ast.Module(body=[
-            ast.FunctionDef(name="preflight",args=ast.arguments(posonlyargs=[],args=[],kwonlyargs=[],kw_defaults=[],defaults=[]),
-                            body=branch.body,decorator_list=[])
-        ],type_ignores=[]))
-        import subprocess
-        scope["subprocess"]=subprocess
-        exec(compile(module,"<preflight fixture>","exec"),scope)
-        with patch("subprocess.run") as run:
-            scope["preflight"]()
-        cmd=run.call_args.args[0]
-        self.assertEqual(cmd[0],"/usr/bin/xvfb-run")
-        self.assertIn("/jdk21/bin/java -version",cmd[-1])
-        self.assertIn("/jdk25/bin/java -version",cmd[-1])
-        self.assertNotIn("headlessmc",cmd[-1])
-        self.assertTrue(run.call_args.kwargs["check"])
+    def test_real_and_keyless_modes_share_the_unprivileged_display_launcher(self):
+        gate=Mock()
+        stat=Mock()
+        stat.read_text.return_value = "CapEff:\t0000000000000000\nNoNewPrivs:\t1"
+        route=Mock()
+        route.read_text.return_value = ""
+        def fake_path(value,*rest):
+            if value=="/proc/self/status": return stat
+            if value=="/proc/net/route": return route
+            return Mock(**{"exists.return_value":False})
+        class MockWork:
+            def __truediv__(self,name):
+                return Mock(**{"is_file.return_value":True})
+        work=MockWork()
+        with patch.object(launcher, "GATE",gate), patch.object(launcher,"WORK",work), \
+             patch.object(launcher,"Path",side_effect=fake_path), \
+             patch.object(launcher.os,"getuid",return_value=1001), \
+             patch.object(launcher.os,"getpid",return_value=1), \
+             patch.object(launcher.os,"readlink",return_value="isolated"), \
+             patch.object(launcher,"run_display",return_value=0) as run:
+            self.assertEqual(launcher.enter("preflight","a,b,c,d,e","5","/hidden"),0)
+            self.assertEqual(launcher.enter("game","a,b,c,d,e","5","/hidden"),0)
+        probe,game=run.call_args_list
+        self.assertIn("/jdk21/bin/java -version",probe.args[0][-1])
+        self.assertIn("/jdk25/bin/java -version",probe.args[0][-1])
+        self.assertNotIn("headlessmc",probe.args[0][-1])
+        self.assertEqual(probe.kwargs,{"post_ready_timeout":4})
+        self.assertEqual(game.args[0][0],"/bin/bash")
+        self.assertEqual(game.kwargs,{})
+
+    def test_xvfb_subprocess_uses_private_display_and_propagates_real_child_status(self):
+        child=Mock()
+        child.wait.return_value=42
+        child.poll.return_value=42
+        def popen(cmd,**kw):
+            self.assertEqual(cmd[:2],("/usr/bin/xvfb-run","-a"))
+            self.assertIn("-nolisten tcp",cmd[3])
+            self.assertEqual(cmd[-2:],("/bin/bash","/work/launch-hmc-in-chroot.sh"))
+            self.assertEqual(kw,{"cwd":launcher.WORK,"env":launcher.DISPLAY_ENV,
+                                 "stdin":launcher.subprocess.DEVNULL})
+            self.assertNotIn("DISPLAY",kw["env"])
+            self.assertNotIn("XAUTHORITY",kw["env"])
+            self.assertNotIn("APPROVED_PRIMARY_KEY",kw["env"])
+            Path(cmd[-3]).touch()
+            return child
+        with patch.object(launcher.subprocess,"Popen",side_effect=popen):
+            self.assertEqual(launcher.run_display(("/bin/bash","/work/launch-hmc-in-chroot.sh")),42)
+        child.wait.assert_called_once_with(timeout=None)
+        child.kill.assert_not_called()
+
+    def test_startup_deadline_stops_the_owned_wrapper_without_running_the_game(self):
+        child=Mock()
+        child.poll.return_value=None
+        with patch.object(launcher.subprocess,"Popen",return_value=child), \
+             patch.object(launcher,"marker") as line:
+            self.assertEqual(launcher.run_display(("must-not-execute",),budget=0),64)
+        self.assertEqual([c.args[0] for c in line.call_args_list],
+                         ["display_supervisor_started","xvfb_ready_timeout"])
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with()
+
+    def test_startup_rejection_is_distinct_from_launch_timeout_and_safe_to_forward(self):
+        child=Mock()
+        child.poll.return_value=3
+        with patch.object(launcher.subprocess,"Popen",return_value=child), \
+             patch.object(launcher,"marker") as line:
+            self.assertEqual(launcher.run_display(("must-not-execute",),budget=0),3)
+        self.assertEqual(line.call_args.args,("xvfb_exited_before_ready",))
+        child.kill.assert_not_called()
+        with TemporaryDirectory() as d:
+            p=Path(d)/"x"
+            p.write_text("P0_LAUNCH xvfb_exited_before_ready\nxauth: error /private/path\n")
+            result=report((p,),session="adapter_failed",actual_isolation=True,model_attempts=0,
+                          model_accepted=0,world_calls=0,save_verified=False)
+            self.assertEqual(result["display_startup_failure"],["xvfb_exited_before_ready"])
+            self.assertEqual(result["runtime_error_signals"],["xvfb_auth"])
+            self.assertNotIn("/private/path",str(result))
 
     def test_nested_launcher_preserves_xvfb_environment_and_original_arguments(self):
         with TemporaryDirectory() as d:
