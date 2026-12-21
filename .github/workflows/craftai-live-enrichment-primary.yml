@@ -14,7 +14,7 @@ jobs:
     if: >-
       github.repository == 'rjs2333/CraftAI-Test-Lab' && github.ref == 'refs/heads/main' &&
       github.run_attempt == 1 && inputs.reviewed_control_sha == github.sha &&
-      inputs.reviewed_game_sha == 'e53f5d469245aa50e8d54bc6070bde4112e49b5c' && inputs.two_call_budget
+      inputs.reviewed_game_sha == '9f2ae14baa4cfc6d62210a3f80e6619961d6bbf9' && inputs.two_call_budget
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions: {}
