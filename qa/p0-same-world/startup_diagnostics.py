@@ -112,5 +112,62 @@ def report(log_paths,*,session,actual_isolation,model_attempts,model_accepted,wo
             "independent_saved_world_verified":save_verified is True}
 
 
-def emit(log_paths,**values):
-    print("P0_STARTUP "+json.dumps(report(log_paths,**values),sort_keys=True,separators=(",",":")),flush=True)
+GAME_STAGES=frozenset(("HOST_SETUP","HANDOFF","INITIAL_WAIT","WAIT_INHERITED","TAKE_INHERITED",
+                       "DEPOSIT_INHERITED","FEED_FRESH","WAIT_FRESH","TAKE_FRESH","DEPOSIT_FRESH","FINAL_COUNT",
+                       "STAGE","STALL","PROBE_OR_DECIDE","AWAIT_ACTION","COMPLETE"))
+MOVES=("TAKE_READY","DEPOSIT","FEED_FRESH","TAKE_READY","DEPOSIT")
+GAME_ASSERTIONS=frozenset(("model_feed_not_authorized","model_decision_deadline","model_wrong_action",
+                           "no_supported_next_action","world_receipt_rejected","fresh_feed_readback_precondition",
+                           "fresh_input_not_observed","take_readback_mismatch","put_readback_mismatch",
+                           "machine_batch_order","final_box_readback","fixture_deadline","native_action_deadline",
+                           "fixture_unexpected_action","unexpected_failure"))
+ORDER=("start","take","put","feed","take","put")
+
+
+def game_failure(root,path):
+    try:
+        raw=bounded_log(path,root=root)
+        if not 1<=len(raw)<=4096:
+            return None
+        row=json.loads(raw)
+        if (type(row) is not dict or set(row)!={"side","stage","assertion","requested_action","verified_actions",
+                                              "chest_total","companion_stock"}
+                or row["side"] not in {"client","server"} or row["stage"] not in GAME_STAGES
+                or row["assertion"] not in GAME_ASSERTIONS
+                or row["requested_action"] not in {*MOVES,"NONE"}
+                or (row["requested_action"]=="NONE")!=(row["stage"]!="AWAIT_ACTION")
+                or type(row["verified_actions"]) is not list or list(MOVES[:len(row["verified_actions"])])!=row["verified_actions"]
+                or any(type(row[k]) is not int or not -1<=row[k]<=256 for k in ("chest_total","companion_stock"))):
+            return None
+        return row
+    except (ValueError,TypeError,RecursionError):
+        return None
+
+
+def ordered_summary(rows,kind):
+    wanted = {"blocked","completed","fed","taken"}
+    safe=[]
+    for row,action in zip(rows,ORDER):
+        if type(row) is not dict or row.get("action")!=action:
+            break
+        if kind=="model":
+            safe.append(action)
+            continue
+        raw=row.get("world_receipt")
+        if type(raw) is not dict:
+            break
+        if action=="start":
+            number=as_count(raw.get("accepted_balance"),256)
+            if number is None:break
+            safe.append({"action":action,"chest_total_on_accept":number})
+            continue
+        state=raw.get("native_state")
+        number=as_count(raw.get("native_quantity"),256)
+        if type(state) is not str or state not in wanted or number is None:
+            break
+        safe.append({"action":action,"native_state":state,"native_quantity":number})
+    return safe
+
+
+def emit_summary(summary):
+    print("P0_STARTUP "+json.dumps(summary,sort_keys=True,separators=(",",":")),flush=True)

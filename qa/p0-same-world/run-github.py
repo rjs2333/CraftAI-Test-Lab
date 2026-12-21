@@ -307,53 +307,56 @@ def run(args):
         else:
             script_for(launch,env,command)
         sys.path.insert(0,str(kit))
-        from client_session import run as client_run, proof_present
+        from client_session import proof_present
+        from isolated_client_supervisor import run_client
         ln=game/"p0-client.private.log"
         invoked=True
         if model:model.start()
         if world:world.start()
         try:
-            status=client_run((str(launch),),ln,proof,lock_fd=None) # fresh unique mkdtemp, one invocation only
+            status=run_client(kit,launch,ln,proof) # dedicated child owns the game, not the host Node broker
         finally:
             if model:model.end()
             if world:world.end()
         quiet=proof_present(proof)
         host_state(ln,home)
-        def startup_summary(saved):
+        from startup_diagnostics import report as startup_report,emit_summary,bounded_log,game_failure,ordered_summary
+        saved=False
+        try:
+            require(quiet and status=="normal","client_session_"+status)
+            if world:
+                require(world.error is None,"world_"+(world.error or "unknown"))
+                require(len(world.records)==6,"world_tool_count")
             if model:
-                from startup_diagnostics import emit,bounded_log
+                require(proved(home) and alive(canary,home.parent),"p0_game_isolation_proof_missing")
+                require(model.error is None,"primary_"+(model.error or "unknown"))
+                require(model.started==6 and len(model.decisions)==6,"primary_model_attempts")
+            from native_closeout import close_workshop
+            bundle=game/"p0-native-bundle.json"
+            report=close_workshop(kit,stage,game,nonce,bundle,proof)
+            saved=True
+            artifact(report,bundle,product,witness,args.report,committed,model,world,world_ref)
+        finally:
+            if model:
                 native_proof=(bounded_log(home/"native-isolation-ok",root=home) ==
                               "mount-pid-net-ipc-uts-chroot-nonroot-noenv\n")
-                emit((ln,home/"p0-xvfb.private.log",game/"logs/latest.log",game/"logs/debug.log",hmc/"logs/latest.log"),
-                     session=status,actual_isolation=native_proof and alive(canary,home.parent),root=home,
-                     external_canary=alive(canary,home.parent),
-                     model_attempts=model.started,model_accepted=len(model.decisions),
-                     world_calls=len(world.records) if world else 0,save_verified=saved)
-        if not quiet or status!="normal":
-            startup_summary(False)
-        require(quiet and status=="normal","client_session_"+status)
-        if world:
-            if world.error is not None or len(world.records)!=6:
-                startup_summary(False)
-            require(world.error is None,"world_"+(world.error or "unknown"))
-            require(len(world.records)==6,"world_tool_count")
-        if model:
-            if not (proved(home) and alive(canary,home.parent)):
-                startup_summary(False)
-            require(proved(home) and alive(canary,home.parent),"p0_game_isolation_proof_missing")
-            if model.error is not None or model.started!=6 or len(model.decisions)!=6:
-                startup_summary(False)
-            require(model.error is None,"primary_"+(model.error or "unknown"))
-            require(model.started==6 and len(model.decisions)==6,"primary_model_attempts")
-        from native_closeout import close_workshop
-        bundle=game/"p0-native-bundle.json"
-        try:
-            report=close_workshop(kit,stage,game,nonce,bundle,proof)
-        except Exception:
-            startup_summary(False)
-            raise
-        startup_summary(True)
-        artifact(report,bundle,product,witness,args.report,committed,model,world,world_ref)
+                summary=startup_report((ln,home/"p0-xvfb.private.log",game/"logs/latest.log",
+                                       game/"logs/debug.log",hmc/"logs/latest.log"),
+                    session=status,actual_isolation=native_proof and alive(canary,home.parent),root=home,
+                    external_canary=alive(canary,home.parent),model_attempts=model.started,
+                    model_accepted=len(model.decisions),world_calls=len(world.records) if world else 0,
+                    save_verified=saved)
+                emit_summary(summary)
+                if sys.exc_info()[0] is not None and not args.report.exists():
+                    payload=json.dumps({"result":"failed","tested_commit":committed,"startup":summary,
+                                       "game_failure":game_failure(home,game/"p0-game-failure.json"),
+                                       "model_actions":ordered_summary(model.decisions,"model"),
+                                       "world_actions":ordered_summary(world.records if world else [],"world"),
+                                       "model_sequence_rejected":model.error=="previous_world_receipt_missing"},
+                                      ensure_ascii=False,sort_keys=True,indent=2)
+                    if len(payload)<=8192:
+                        with args.report.open("x") as out:
+                            out.write(payload+"\n")
         print("PASS native_p0_shared_save_closeout",flush=True)
     finally:
         if not invoked or quiet:

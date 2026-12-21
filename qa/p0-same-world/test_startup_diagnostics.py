@@ -140,6 +140,37 @@ class StartupDiagnostic(unittest.TestCase):
             self.assertEqual(result["runtime_error_signals"],["xvfb_auth"])
             self.assertNotIn("/private/path",str(result))
 
+    def test_failed_world_evidence_only_retains_known_counts_and_enum_strings(self):
+        import json
+        from startup_diagnostics import game_failure,ordered_summary
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            path=root/"failure"
+            good={"side":"server","stage":"AWAIT_ACTION","assertion":"fresh_input_not_observed",
+                  "requested_action":"FEED_FRESH","verified_actions":["TAKE_READY","DEPOSIT"],
+                  "chest_total":6,"companion_stock":0}
+            path.write_text(json.dumps(good))
+            self.assertEqual(game_failure(root,path),good)
+            for key,value in (("assertion","raw-remote-token"),("stage",["arbitrary"]),
+                              ("chest_total",True),("verified_actions",["DEPOSIT"]),
+                              ("requested_action","NONE")):
+                path.write_text(json.dumps({**good,key:value}))
+                self.assertIsNone(game_failure(root,path))
+            self.assertEqual(ordered_summary([
+                {"action":"start","world_receipt":{"accepted_balance":2,"private":"key"}},
+                {"action":"take","native_callback":"PRIVATE","world_receipt":{"native_quantity":2,"native_state":"taken"}}
+            ],"world"),[{"action":"start","chest_total_on_accept":2},
+                         {"action":"take","native_state":"taken","native_quantity":2}])
+
+    def test_deep_or_overlong_failed_game_report_cannot_hide_the_original_failure(self):
+        from startup_diagnostics import game_failure
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            path=root/"failure"
+            for depth in (1_750,6_000):
+                path.write_text("["*depth+"null"+"]"*depth)
+                self.assertIsNone(game_failure(root,path))
+
     def test_nested_launcher_preserves_xvfb_environment_and_original_arguments(self):
         with TemporaryDirectory() as d:
             p=Path(d)/"x"

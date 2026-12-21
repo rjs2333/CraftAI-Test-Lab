@@ -62,6 +62,50 @@ class RealModelControl(unittest.TestCase):
                 lane.final({"same_world":True,"score":"accept","delivery":{"final":8,"target":8,"companion_deposited":4,"initial":2,"player_added":2}})
             self.assertEqual(len(calls),7)
 
+    def test_old_automatic_feed_loses_fourth_model_round_and_matching_feed_fixes_it(self):
+        with TemporaryDirectory() as base:
+            for bypass in (True,False):
+                home=Path(base)/str(bypass)
+                records=[]
+                calls=[]
+                env={"APPROVED_PRIMARY_URL":"https://approved.invalid/v1","APPROVED_PRIMARY_MODEL":"example",
+                     "APPROVED_PRIMARY_KEY":"synthetic-key"}
+                def transport(*args):
+                    index=len(calls)+1
+                    action=self.goal_sequence[index-1]
+                    calls.append(action)
+                    return self.response(index,action)
+                lane=ModelLane(home/"stage/game/lane",env,transport=transport,world_records=records)
+                lane.lane.mkdir(parents=True)
+                def native_request(index):
+                    if index>1:
+                        records.append({"index":index-1,"world_receipt":{"state":"known"}})
+                    if bypass and index==4:
+                        records.append({"index":4,"world_receipt":{"state":"automatically_fed"}})
+                    stock,output,bag,feed=self.native_snapshots[index-1]
+                    return {"stock":stock,"ready_output":output,"companion_stock":bag,"companion_feed":feed}
+                lane._request=native_request
+                lane._run()
+                if bypass:
+                    self.assertEqual((lane.started,len(records)),(3,4))
+                    self.assertEqual(lane.error,"previous_world_receipt_missing")
+                    self.assertFalse((lane.lane/"response-4.json").exists())
+                else:
+                    self.assertEqual(tuple(calls),self.goal_sequence)
+                    self.assertIsNone(lane.error)
+                    commit=json.loads((lane.lane/"response-4.json").read_text())
+                    self.assertEqual(commit,{"id":4,"tool":"craftai_delivery","action":"feed"})
+
+    def test_native_product_gateway_requires_the_matching_one_time_feed_decision(self):
+        source=Path(__file__).parent/"native/craftai/qa"
+        product=(source/"P0ProductRuntime.java").read_text()
+        gate=(source/"P0ModelGate.java").read_text()
+        self.assertIn("return select(DeliveryAction.FEED_FRESH,stock,ready,carrying,feed);",product)
+        self.assertNotIn("return DeliveryAction.FEED_FRESH;",product)
+        self.assertIn('!freshFeedRequested && (model==null || model.feedAuthorized())',product)
+        self.assertIn('commands==4 && "feed".equals(lastAccepted)',gate)
+        self.assertLess(product.index("freshFeedRequested=true;"),product.index('actualWorld("feed"'))
+
     def test_no_prelaunch_boundary_means_no_provider_post(self):
         with TemporaryDirectory() as base:
             root=Path(base)

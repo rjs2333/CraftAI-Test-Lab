@@ -21,6 +21,8 @@ public final class P0WorkshopTail {
         this.hook=new P0OneWorldHook(new P0NativeScene(server,owner,companion,nonce,origin),runtime);
     }
 
+    java.util.Map<String,Object> failureState() { return hook.failureState(); }
+
     /** Host calls from its existing server Post handler. True permits its existing save and quit. */
     public boolean serverPost() throws IOException {
         if(!written&&hook.onServerTick()){
