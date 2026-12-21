@@ -7,4 +7,4 @@
 ## 必需的受保护设置
 - 仍使用已审 main 的 mineai-proof-approval 空审批，以及原 mineai-test 受保护环境与三项现有主用配置。无密钥 staging 不注入配置；第二步只给原受保护主用的 URL/模型做 HTTPS 格式校验，本步没有 API Key/授权 grant；最后 protected step 的可信 Test-Lab shell/Python 才可见 Key。游戏及它的显示驱动/子进程仍是清白环境，独立网络 namespace，仅有只读受限 FIFO。
 - 本轮复用原受保护的主用 URL 和模型，无需再手填指纹；只校验当前配置的严格 HTTPS 格式，没有二次目的地对照。配置管理员勿随意更改既有主用，勿公开配置或 Key。原锁定客户端仍保持直接 HTTPS、无代理/重定向/重试/备用。
-- 唯一新 run 需受确认的原硬限额覆盖两次短请求并仍生效，随后设置专用临时 MINEAI_LIVE_ENRICHMENT_SINGLE_RUN_GRANT＝新 run ID:本次已审 Test-Lab main 的 SHA:上述固定 CraftAI SHA。不能复用任何历史 grant；终态后撤临时 grant，不改主用。保持 attempt=1、exact refs、禁止 debug，不上传消息/存档/工件。模板在真实运行前仍需独审和独立首次验收；控制端未绑定当前真实配置值，未读或使用真实 Key。
+- 唯一新 run 仍需 GitHub 原审批，且原硬限额必须覆盖两次短请求并仍生效。通过无 Key 检查并再次核验后，控制端在内存将实际 run ID、已审 Test-Lab SHA、固定 CraftAI SHA 绑定为仅本次使用的 grant；不用手填或清理额外 Secret，也不接受外来的 grant。保持 attempt=1、exact refs、禁止 debug，不上传消息/存档/工件。模板在真实运行前仍需独审和独立首次验收；控制端未绑定当前真实配置值，未读或使用真实 Key。

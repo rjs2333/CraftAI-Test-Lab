@@ -1,4 +1,5 @@
 """Independently bind the game to reviewed object IDs before executing it, including with secrets."""
+from enum import Enum
 from hashlib import sha1,sha256
 import os
 from pathlib import Path
@@ -45,6 +46,49 @@ CLEAN={"PATH":"/usr/bin:/usr/sbin:/bin","LANG":"C.UTF-8","GIT_TERMINAL_PROMPT":"
 CONTROL_ROOT=Path(__file__).resolve().parents[2]
 HEX=re.compile("[a-f0-9]{40}")
 SECRETS=("APPROVED_PRIMARY_KEY","APPROVED_PRIMARY_URL","APPROVED_PRIMARY_MODEL","LIVE_EXACT_GRANT")
+
+
+class CheckPoint(Enum):
+    ARGUMENTS="arguments"
+    APPROVAL="approval"
+    CONTROL_HEAD="control_head"
+    RUNNER_PATHS="runner_paths"
+    STAGE_SOURCE="stage_source"
+    STAGE_ENTRY="stage_entry"
+    STAGE_RESULT="stage_result"
+    CHECK_KEYLESS="check_keyless"
+    GAME_TREE="game_tree"
+    PLAN_NONCE="plan_nonce"
+    PLAN_FENCE="plan_fence"
+    GAME_LAYOUT="game_layout"
+    MOD_FILE="mod_file"
+    MOD_DIGEST="mod_digest"
+    LAUNCHER_PIN="launcher_pin"
+    DEPENDENCY_PINS="dependency_pins"
+    SOURCE_OVERLAY="source_overlay"
+    STOCK_PROFILE="stock_profile"
+    LAUNCHER_CONFIG="launcher_config"
+    GAME_OPTIONS="game_options"
+    PRIMARY_URL_MISSING="primary_url_missing"
+    PRIMARY_MODEL_MISSING="primary_model_missing"
+    PRIMARY_ROUTE_SYNTAX="primary_route_syntax"
+    ADAPTER_PINS="adapter_pins"
+    RUN_CHECK="run_check"
+    RUN_INPUT="run_input"
+    PROTECTED_ENTRY="protected_entry"
+
+
+# Single-use trusted CLI, never a provider or game-controlled value.
+_point=CheckPoint.ARGUMENTS
+
+
+def at(point):
+    global _point
+    _point=point
+
+
+def failure():
+    return "FAIL trusted live gate stage="+_point.value
 
 
 def need(ok):
@@ -129,8 +173,13 @@ def verify_game(where,candidate):
 def selected_route(environ):
     raw=environ.get("APPROVED_PRIMARY_URL","")
     model=environ.get("APPROVED_PRIMARY_MODEL","")
+    at(CheckPoint.PRIMARY_URL_MISSING)
+    need(bool(raw))
+    at(CheckPoint.PRIMARY_MODEL_MISSING)
+    need(bool(model))
+    at(CheckPoint.PRIMARY_ROUTE_SYNTAX)
     need(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}",model)
-         and raw and not any(ord(c)<=32 or ord(c)==127 for c in raw))
+         and not any(ord(c)<=32 or ord(c)==127 for c in raw))
     url=urlsplit(raw)
     need(url.scheme=="https" and not any((url.username,url.password,url.query,url.fragment))
          and url.port in (None,443)
@@ -157,28 +206,40 @@ def approved_run(env,candidate):
 
 
 def verify_materials(repo,plan):
+    at(CheckPoint.PLAN_NONCE)
     root(plan)
     nonce,candidate=safe_file(plan/"keyless-plan",128).decode("ascii").strip().split()
     need(re.fullmatch("[a-f0-9]{16}",nonce) and candidate==GAME_SHA)
+    at(CheckPoint.PLAN_FENCE)
     for name in ("work","envelope","fence"): root(plan/name)
     need(not any((plan/"fence").iterdir()))
+    at(CheckPoint.GAME_LAYOUT)
     home=root(plan/"work"/("single-native-isolation-r1."+nonce[:8]))
     mods=root(home/"game/mods")
     need(set(os.listdir(mods))==set(JARS) and set(os.listdir(home/"game"))=={"mods","options.txt"})
-    for name,digest in JARS.items(): need(sha256(safe_file(mods/name,96*1024*1024)).hexdigest()==digest)
+    for name,digest in JARS.items():
+        at(CheckPoint.MOD_FILE)
+        data=safe_file(mods/name,96*1024*1024)
+        at(CheckPoint.MOD_DIGEST)
+        need(sha256(data).hexdigest()==digest)
+    at(CheckPoint.LAUNCHER_PIN)
     need(sha256(safe_file(home/"headlessmc.jar",96*1024*1024)).hexdigest()==HMC)
+    at(CheckPoint.DEPENDENCY_PINS)
     lock=safe_file(repo/"dependencies.sha256",64*1024).decode("ascii").splitlines()
     need(len(lock)==17)
     for line in lock:
         expected,name=line.split("  ",1)
         need(sha256(safe_file(home/"inputs"/name,96*1024*1024)).hexdigest()==expected)
+    at(CheckPoint.SOURCE_OVERLAY)
     copied=root(plan/"envelope/source")
     want={"qa/"+directory+"/"+name for directory,names in COPY.items() for name in names}
     need(directories(copied)==want)
     for rel in want:
         need(safe_file(copied/rel,256*1024)==safe_file(repo/rel,256*1024))
+    at(CheckPoint.STOCK_PROFILE)
     for rel,digest in STOCK.items():
         need(sha256(safe_file(home/"inputs/mc"/rel,96*1024*1024)).hexdigest()==digest)
+    at(CheckPoint.LAUNCHER_CONFIG)
     expected_config=(
         "hmc.java.versions=/jdk21\n"
         f"hmc.files.game=/work/{home.name}/game\n"
@@ -188,17 +249,22 @@ def verify_materials(repo,plan):
         "hmc.jline.enabled=false\n"
         "hmc.launcher.crash-report-watcher=true\n").encode()
     need(safe_file(home/"hmc/config.properties",4096)==expected_config)
+    at(CheckPoint.GAME_OPTIONS)
     need(safe_file(home/"game/options.txt",4096)==b"onboardAccessibility:false\npauseOnLostFocus:false\n")
 
 
 def launch(step,candidate):
     env=os.environ
+    at(CheckPoint.APPROVAL)
     rid,sha=approved_run(env,candidate)
+    at(CheckPoint.CONTROL_HEAD)
     need(git(CONTROL_ROOT,"rev-parse","HEAD").strip()==sha.encode())
+    at(CheckPoint.RUNNER_PATHS)
     tmp=root(Path(env["RUNNER_TEMP"]))
     repo=tmp/"craftai-reviewed-source"
     clean=CLEAN|{k:env[k] for k in ("RUNNER_TEMP","JAVA_HOME_21_X64","JAVA_HOME_25_X64")}
     if step=="stage":
+        at(CheckPoint.STAGE_SOURCE)
         need(not any(k in env for k in SECRETS))
         repo.mkdir(mode=0o700)
         git(repo,"init","-q")
@@ -207,27 +273,37 @@ def launch(step,candidate):
         verify_objects(repo,candidate) # before any worktree or Python is created/executed
         git(repo,"checkout","--detach",GAME_SHA)
         verify_game(repo,candidate)
+        at(CheckPoint.STAGE_ENTRY)
         os.execve("/usr/bin/python3",["/usr/bin/python3","-IB",str(repo/ENTRY/"stage_bootstrap.py"),GAME_SHA],
                   clean|{"GITHUB_REPOSITORY":HOST_REPO,"GITHUB_JOB":"primary","GITHUB_RUN_ATTEMPT":"1",
                          "GITHUB_EVENT_NAME":"workflow_dispatch","RUNNER_ENVIRONMENT":"github-hosted",
                          "LIVE_STAGE_MODE":"keyless-trusted-stage"})
+    at(CheckPoint.STAGE_RESULT)
     need(step in ("check","run") and env.get("LIVE_KEYLESS_STAGE")=="success")
+    at(CheckPoint.CHECK_KEYLESS)
     if step=="check": need("APPROVED_PRIMARY_KEY" not in env and "LIVE_EXACT_GRANT" not in env)
+    at(CheckPoint.GAME_TREE)
     verify_game(repo,candidate)
     verify_materials(repo,tmp/"craftai-live-single-primary-plan")
     selected_route(env) # no key needed, route remains nonpublic
+    at(CheckPoint.ADAPTER_PINS)
     adapters=CONTROL_ROOT/"qa/bag-gap-protected"
     for name,digest in CLIENT.items(): need(sha256(safe_file(adapters/name,65536)).hexdigest()==digest)
     if step=="check":
         print("PASS pinned game, staged jars and entry; configured protected route syntax valid")
         return
-    need(env.get("LIVE_EXACT_GRANT")==f"{rid}:{sha}:{GAME_SHA}" and bool(env.get("APPROVED_PRIMARY_KEY")))
+    at(CheckPoint.RUN_CHECK)
+    need(env.get("LIVE_KEYLESS_CHECK")=="success")
+    at(CheckPoint.RUN_INPUT)
+    need("LIVE_EXACT_GRANT" not in env and bool(env.get("APPROVED_PRIMARY_KEY")))
     # The audited host Python inherits the key, never the staged game's subprocesses.
+    at(CheckPoint.PROTECTED_ENTRY)
     permitted=("GITHUB_ACTIONS","GITHUB_REPOSITORY","GITHUB_REF","GITHUB_WORKFLOW_REF","GITHUB_WORKFLOW_SHA",
        "GITHUB_EVENT_NAME","GITHUB_RUN_ATTEMPT","GITHUB_JOB","RUNNER_ENVIRONMENT","LIVE_BUDGET_APPROVED","LIVE_APPROVAL",
        "LIVE_KEYLESS_STAGE","GITHUB_RUN_ID","GITHUB_SHA","LIVE_REVIEWED_WORKFLOW_SHA","LIVE_REVIEWED_GAME_SHA",
-       "LIVE_EXACT_GRANT","APPROVED_PRIMARY_URL","APPROVED_PRIMARY_MODEL","APPROVED_PRIMARY_KEY")
-    last=clean|{key:env[key] for key in permitted}|{"LIVE_ADAPTERS_DIR":str(adapters)}
+       "APPROVED_PRIMARY_URL","APPROVED_PRIMARY_MODEL","APPROVED_PRIMARY_KEY")
+    last=clean|{key:env[key] for key in permitted}|{
+        "LIVE_EXACT_GRANT":f"{rid}:{sha}:{GAME_SHA}", "LIVE_ADAPTERS_DIR":str(adapters)}
     os.execve("/usr/bin/python3",["/usr/bin/python3","-IB",str(repo/ENTRY/"protected_bootstrap.py"),GAME_SHA],last)
 
 
@@ -235,4 +311,4 @@ if __name__=="__main__":
     try:
         need(len(sys.argv)==3)
         launch(*sys.argv[1:])
-    except Exception: raise SystemExit("FAIL trusted live material or route gate") from None
+    except Exception: raise SystemExit(failure()) from None
