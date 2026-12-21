@@ -104,7 +104,10 @@ def grade(events,calls,attempts,note,*,scripted=False):
                 require(drop==0 and e["qty"]==take==6 and e["item"]==check["output"],"memory_deposit")
                 drop=e["qty"]
         require(feed==needed and len(cycles)==6//made and drop==6,"memory_physical_delivery")
-        scores[arm]={"lookup_steps":sum(e["k"]=="model_tool" for e in block[:first]),
+        # Java emits the tool line immediately before the commit of the same plan.
+        # The plan itself is a decision, not a retrieval step.
+        scores[arm]={"lookup_steps":sum(e["k"]=="model_tool" and e.get("call")!=first_command["call"]
+                                       for e in block[:first]),
                      "native_queries":sum(e["k"]=="native_probe" for e in block[:first]),
                      "live_recipe_reads":len(actual_reads),"prior_note_recalled":bool(notes),
                      "first_plan_correct":first_correct,

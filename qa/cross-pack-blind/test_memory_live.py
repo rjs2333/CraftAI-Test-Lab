@@ -74,6 +74,7 @@ class IndependentReceiptContract(unittest.TestCase):
         self.assertTrue(r["self_authored_recipe_reused_twice"])
         self.assertTrue(r["same_id_change_corrected_after_stale_note"])
         self.assertEqual([r["cases"][x]["fed"] for x in ARMS],[6,6,6,8])
+        self.assertEqual([r["cases"][x]["lookup_steps"] for x in ARMS],[2,1,1,2])
 
     def test_direct_cold_lookup_can_be_faster_after_record_cost(self):
         e,c,n=witness(cold_two=False)
