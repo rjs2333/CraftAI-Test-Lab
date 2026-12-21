@@ -297,15 +297,10 @@ def run(args):
             from real_model_isolation import alive, envelope, external_canary, proved, release
             (hmc/"config.properties").write_text((hmc/"config.properties").read_text()
                  .replace(str(j21.parent.parent),"/jdk21").replace(str(home),"/work"))
-            inside_env={"HOME":"/work","PATH":"/jdk21/bin:/usr/bin:/bin","LANG":"C.UTF-8",
-                        "JAVA_HOME":"/jdk21","HMC_FILES_LOCATION":"/work/hmc","LIBGL_ALWAYS_SOFTWARE":"1",
-                        "GITHUB_ACTIONS":"true","CI":"true"}
-            inside_command=[str(arg).replace(str(j25),"/jdk25/bin/java").replace(str(home),"/work")
-                            for arg in command]
+            inside_hmc=[str(arg).replace(str(j25),"/jdk25/bin/java").replace(str(home),"/work")
+                        for arg in command[4:]]
             from startup_diagnostics import xvfb_child
-            xvfb_child(home/"launch-hmc-in-chroot.sh",inside_command[4:])
-            script_for(home/"launch-in-chroot.sh",inside_env,
-                       inside_command[:4]+["/bin/bash","/work/launch-hmc-in-chroot.sh"])
+            xvfb_child(home/"launch-hmc-in-chroot.sh",inside_hmc)
             canary=external_canary(home.parent)
             keyless=envelope(home/"namespace-launch.sh",home,j21,j25,mode="game",canary=canary)
             script_for(launch,env,[str(keyless)])
@@ -329,7 +324,7 @@ def run(args):
                 from startup_diagnostics import emit,bounded_log
                 native_proof=(bounded_log(home/"native-isolation-ok",root=home) ==
                               "mount-pid-net-ipc-uts-chroot-nonroot-noenv\n")
-                emit((ln,game/"logs/latest.log",game/"logs/debug.log",hmc/"logs/latest.log"),
+                emit((ln,home/"p0-xvfb.private.log",game/"logs/latest.log",game/"logs/debug.log",hmc/"logs/latest.log"),
                      session=status,actual_isolation=native_proof and alive(canary,home.parent),root=home,
                      external_canary=alive(canary,home.parent),
                      model_attempts=model.started,model_accepted=len(model.decisions),
