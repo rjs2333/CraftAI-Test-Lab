@@ -1,0 +1,77 @@
+name: CraftAI P0 delivery and diagnosis in one .268 save
+on:
+  push:
+    branches: [qa/p0-same-world-delivery-diagnosis]
+    paths: ['qa/p0-same-world/**', '.github/workflows/craftai-p0-same-world.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: craftai-p0-one-world
+  cancel-in-progress: false
+
+jobs:
+  native-p0:
+    if: github.repository == 'rjs2333/CraftAI-Test-Lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Validate the one-save test contract and select committed product
+        id: p0
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd qa/p0-same-world
+          python3 -B -m unittest discover -p 'test_*.py'
+          test -f native/craftai/qa/P0ProductRuntime.java || { echo 'FAIL p0 product_runtime_missing'; exit 1; }
+          revision=$(cat product-ref.txt)
+          [[ $revision =~ ^[a-f0-9]{40}$ ]]
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+      - name: Read exact candidate CraftAI sources
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: ${{ steps.p0.outputs.revision }}
+          path: .p0-product
+          persist-credentials: false
+      - name: Read prior proven .268 process and Anvil helpers
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: 74bd041e0f448aa36547c1138e3b723f2d83f7bb
+          path: .p0-kit
+          persist-credentials: false
+      - name: Read pinned independent NBT reader
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: 2c61f63c0780485088d82d171978eda1c210a643
+          path: .p0-nbt
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          java-version: |
+            21
+            25
+          distribution: temurin
+      - name: Prepare software rendering for the one client
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers
+      - name: Build, boot once, close and independently grade
+        shell: bash
+        run: |
+          python3 -B qa/p0-same-world/run-github.py \
+            --product "$PWD/.p0-product" --kit "$PWD/.p0-kit" --nbt "$PWD/.p0-nbt" \
+            --tmp "$RUNNER_TEMP" --report "$RUNNER_TEMP/p0-evidence.json"
+      - name: Upload synthetic-fixture evidence only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: craftai-p0-single-save-evidence
+          path: ${{ runner.temp }}/p0-evidence.json
+          if-no-files-found: error
+          retention-days: 7
