@@ -1,0 +1,72 @@
+name: One protected live Minecraft read-only goal
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_control_sha: {type: string, required: true}
+      reviewed_game_sha: {type: string, required: true}
+      two_call_budget: {type: boolean, default: false, required: true}
+permissions: {}
+concurrency:
+  group: craftai-protected-one-live-read
+  cancel-in-progress: false
+jobs:
+  approval:
+    if: >-
+      github.repository == 'rjs2333/CraftAI-Test-Lab' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && inputs.reviewed_control_sha == github.sha &&
+      inputs.reviewed_game_sha == 'e53f5d469245aa50e8d54bc6070bde4112e49b5c' && inputs.two_call_budget
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    environment: mineai-proof-approval
+    steps:
+      - run: printf '%s\n' 'Fixed reviewed native plan; approval makes no provider request.'
+  primary:
+    needs: approval
+    if: success() && needs.approval.result == 'success' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    environment: mineai-test
+    env:
+      LIVE_REVIEWED_WORKFLOW_SHA: ${{ inputs.reviewed_control_sha }}
+      LIVE_REVIEWED_GAME_SHA: ${{ inputs.reviewed_game_sha }}
+      LIVE_BUDGET_APPROVED: ${{ inputs.two_call_budget }}
+      LIVE_APPROVAL: ${{ needs.approval.result }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          java-version: '25'
+          distribution: temurin
+      - name: Prepare only sandbox display tools
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y xvfb xauth xdotool x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers
+      - name: Prove fixed game object and tree before keyless execution
+        id: stage
+        run: /usr/bin/python3 -IB qa/live-primary-control/trusted.py stage "$LIVE_REVIEWED_GAME_SHA"
+      - name: Verify material, entry and private primary route before API key injection
+        id: check
+        env:
+          LIVE_KEYLESS_STAGE: ${{ steps.stage.outcome }}
+          LIVE_PRIMARY_ROUTE_PIN: ${{ secrets.MINEAI_LIVE_PRIMARY_DESTINATION_SHA256 }}
+          APPROVED_PRIMARY_URL: ${{ secrets.MINEAI_PROTECTED_BASE_URL }}
+          APPROVED_PRIMARY_MODEL: ${{ secrets.MINEAI_PROTECTED_MODEL }}
+        run: /usr/bin/python3 -IB qa/live-primary-control/trusted.py check "$LIVE_REVIEWED_GAME_SHA"
+      - name: Exact one-run grant, at most two covered host POST attempts
+        if: success() && steps.check.outcome == 'success'
+        env:
+          LIVE_KEYLESS_STAGE: ${{ steps.stage.outcome }}
+          LIVE_PRIMARY_ROUTE_PIN: ${{ secrets.MINEAI_LIVE_PRIMARY_DESTINATION_SHA256 }}
+          LIVE_EXACT_GRANT: ${{ secrets.MINEAI_LIVE_ENRICHMENT_SINGLE_RUN_GRANT }}
+          APPROVED_PRIMARY_URL: ${{ secrets.MINEAI_PROTECTED_BASE_URL }}
+          APPROVED_PRIMARY_MODEL: ${{ secrets.MINEAI_PROTECTED_MODEL }}
+          APPROVED_PRIMARY_KEY: ${{ secrets.MINEAI_API_KEY }}
+        run: >
+          exec /usr/bin/timeout --kill-after=15s 480s /usr/bin/python3 -IB
+          qa/live-primary-control/trusted.py run "$LIVE_REVIEWED_GAME_SHA"
