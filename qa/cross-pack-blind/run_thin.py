@@ -31,11 +31,11 @@ ATO_SIZE=1645297
 MODE="official_recipe_slice_not_full_packs"
 
 
-def caps():
+def caps(memory=False):
     return dict(GITHUB_ACTIONS="true",RUNNER_ENVIRONMENT="github-hosted",GITHUB_REPOSITORY=REPO,
                 GITHUB_EVENT_NAME="workflow_dispatch",GITHUB_RUN_ATTEMPT="1",GITHUB_REF="refs/heads/main",
                 GITHUB_WORKFLOW_REF=WORKFLOW,GITHUB_JOB="cross_pack",LIVE_APPROVAL="success",
-                P0_ISOLATION_PREFLIGHT="success",P0_PRIMARY_ATTEMPT_CAP="7")
+                P0_ISOLATION_PREFLIGHT="success",P0_PRIMARY_ATTEMPT_CAP="14" if memory else "7")
 
 
 def runtime_inputs(downloader, target):
@@ -51,9 +51,13 @@ def runtime_inputs(downloader, target):
 
 
 def run(args):
-    primary=p0.detach_primary_environment()
-    if not args.stage_only:
-        require(os.getenv("RUNNER_DEBUG")!="1" and all(os.getenv(k)==v for k,v in caps().items()),"cross_protected_main_required")
+    primary={k:v for k,v in p0.detach_primary_environment().items() if v is not None}
+    memory=args.variant=="memory"
+    scripted=args.scripted
+    if scripted:
+        require(memory and not primary and not args.stage_only,"cross_keyless_memory_rehearsal_only")
+    elif not args.stage_only:
+        require(os.getenv("RUNNER_DEBUG")!="1" and all(os.getenv(k)==v for k,v in caps(memory).items()),"cross_protected_main_required")
     j21=Path(os.environ["JAVA_HOME_21_X64"])/"bin/java"
     j25=j21 if args.stage_only else Path(os.environ["JAVA_HOME_25_X64"])/"bin/java"
     require(j21.is_file() and j25.is_file(),"cross_jdk")
@@ -66,7 +70,7 @@ def run(args):
     cache=args.reuse_inputs if args.reuse_inputs else home/"inputs"
     proof=home/"client-session-quiet"
     canary=model=None
-    target=args.variant=="target"
+    target=args.variant!="base"
     invoked=False
     quiet=False
     try:
@@ -98,12 +102,13 @@ def run(args):
         inputs=[cache/"game/mods"/p0.MINEAI,installed[p0.MEK],product,witness]
         if target:inputs.append(installed[ATO])
         for path in inputs:shutil.copyfile(path,mods/path.name)
-        fixture(game,args.variant,args.recheck_source)
+        fixture(game,"target" if memory else args.variant,args.recheck_source,memory=memory)
         print(f"PASS cross_pack_thin_stage_{args.variant}",flush=True)
         if args.stage_only:return
 
         from provider_lane import Lane
-        model=Lane(home,game,primary)
+        from memory_provider import MemoryLane
+        model=MemoryLane(home,game,primary,scripted=scripted) if memory else Lane(home,game,primary)
         primary.clear()
         hmc=home/"hmc"; hmc.mkdir()
         cfg=f"hmc.java.versions={j21.parent.parent}\nhmc.files.game={game}\nhmc.files.game-for-each-version=false\n" \
@@ -136,9 +141,22 @@ def run(args):
             model.end()
             quiet=proof_present(proof)
         p0.host_state(log,home)
+        if memory and model.error:
+            raise ValueError(model.error)
         require(quiet and status=="normal","cross_client_"+status)
         require(proved(home) and alive(canary,home.parent),"cross_model_boundary")
         require(model.error is None,model.error)
+        if memory:
+            from memory_close import close as close_memory
+            require(model.fresh_sessions==4,"cross_memory_four_fresh_contexts")
+            result=close_memory(kit,stage,game,nonce,proof,model.calls,model.attempts,scripted=scripted)
+            with args.report.open("x") as out:
+                json.dump(result|{"provider_identity_verified":not scripted,"product_digest":p0.digest(product),
+                    "witness_digest":p0.digest(witness)},out,ensure_ascii=False,indent=2);out.write("\n")
+            if not scripted:
+                require(result["self_authored_recipe_reused_twice"] and result["same_id_change_corrected_after_stale_note"],
+                        "cross_memory_learning_not_verified")
+            return
         result=close(kit,stage,game,nonce,proof,args.variant,model.calls,model.attempts)
         result={k:result[k] for k in ("leg","learned","production","first_choice_matched","lookup_calls",
                  "native_probes","all_tool_calls","model_http_attempts","produced","raw_remaining")}
@@ -147,6 +165,17 @@ def run(args):
                 "provider_identity_verified":True,"product_digest":p0.digest(product),"witness_digest":p0.digest(witness)},
                 out,ensure_ascii=False,indent=2);out.write("\n")
         require(result["learned"],"cross_produced_without_current_recipe_evidence")
+    except (ValueError,KeyError,IndexError,TypeError,OSError,subprocess.SubprocessError) as err:
+        if memory and not args.stage_only and model is not None and not args.report.exists():
+            code=str(err)
+            code=code if re.fullmatch(r"[a-zA-Z0-9_]{1,90}",code) else type(err).__name__
+            with args.report.open("x") as out:
+                json.dump({"scope":"scripted_native_rehearsal" if scripted else "same_save_true_model_recipe_memory",
+                    "result":"unverified","reason":code,"normal_shutdown":quiet,
+                    "save_verified":False,"model_http_attempts":model.attempts,
+                    "fresh_contexts_started":model.fresh_sessions,"accepted_tool_decisions":len(model.calls)},out)
+                out.write("\n")
+        raise
     finally:
         if not invoked or quiet:
             if canary is not None:release(canary,home.parent)
@@ -156,12 +185,15 @@ def run(args):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("product","kit","nbt","report","tmp"):p.add_argument("--"+name,type=Path,required=True)
-    p.add_argument("--variant",choices=["base","target"],required=True)
+    p.add_argument("--variant",choices=["base","target","memory"],required=True)
+    p.add_argument("--scripted",action="store_true",help="native physical rehearsal without provider credentials or model")
     p.add_argument("--stage-only",action="store_true")
     for name in ("reuse-inputs","reuse-runtime","recheck-source"):p.add_argument("--"+name,type=Path)
     a=p.parse_args()
-    if not a.stage_only and (a.reuse_inputs or a.reuse_runtime or a.recheck_source):
-        p.error("cached inputs are stage-only")
+    if not (a.stage_only or a.scripted) and (a.reuse_inputs or a.reuse_runtime or a.recheck_source):
+        p.error("cached inputs are keyless only")
+    if a.scripted and a.reuse_inputs:
+        p.error("a native run requires a fresh writable runtime, not a shared SDK cache")
     try:
         run(a)
     except (ValueError,KeyError,IndexError,TypeError,OSError,subprocess.SubprocessError) as err:
@@ -169,7 +201,8 @@ def main():
         code=message if re.fullmatch(r"[a-zA-Z0-9_]{1,90}",message) else type(err).__name__
         if not a.stage_only and not a.report.exists():
             with a.report.open("x") as out:
-                json.dump({"scope":MODE,"result":"unverified","variant":a.variant,"reason":code},out);out.write("\n")
+                json.dump({"scope":("scripted_native_rehearsal" if a.scripted else "same_save_true_model_recipe_memory")
+                    if a.variant=="memory" else MODE,"result":"unverified","variant":a.variant,"reason":code},out);out.write("\n")
         print("FAIL cross_pack "+code,file=sys.stderr)
         return 1
     return 0
