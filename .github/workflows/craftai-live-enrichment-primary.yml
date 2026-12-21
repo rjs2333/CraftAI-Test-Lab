@@ -50,11 +50,10 @@ jobs:
       - name: Prove fixed game object and tree before keyless execution
         id: stage
         run: /usr/bin/python3 -IB qa/live-primary-control/trusted.py stage "$LIVE_REVIEWED_GAME_SHA"
-      - name: Verify material, entry and private primary route before API key injection
+      - name: Verify material, entry and configured protected HTTPS route before API key injection
         id: check
         env:
           LIVE_KEYLESS_STAGE: ${{ steps.stage.outcome }}
-          LIVE_PRIMARY_ROUTE_PIN: ${{ secrets.MINEAI_LIVE_PRIMARY_DESTINATION_SHA256 }}
           APPROVED_PRIMARY_URL: ${{ secrets.MINEAI_PROTECTED_BASE_URL }}
           APPROVED_PRIMARY_MODEL: ${{ secrets.MINEAI_PROTECTED_MODEL }}
         run: /usr/bin/python3 -IB qa/live-primary-control/trusted.py check "$LIVE_REVIEWED_GAME_SHA"
@@ -62,7 +61,6 @@ jobs:
         if: success() && steps.check.outcome == 'success'
         env:
           LIVE_KEYLESS_STAGE: ${{ steps.stage.outcome }}
-          LIVE_PRIMARY_ROUTE_PIN: ${{ secrets.MINEAI_LIVE_PRIMARY_DESTINATION_SHA256 }}
           LIVE_EXACT_GRANT: ${{ secrets.MINEAI_LIVE_ENRICHMENT_SINGLE_RUN_GRANT }}
           APPROVED_PRIMARY_URL: ${{ secrets.MINEAI_PROTECTED_BASE_URL }}
           APPROVED_PRIMARY_MODEL: ${{ secrets.MINEAI_PROTECTED_MODEL }}

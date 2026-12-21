@@ -31,19 +31,24 @@ class Control(TestCase):
                 src.unlink();src.symlink_to(".gitignore")
                 with self.assertRaises(ValueError):t.verify_game(p,commit)
 
-    def test_pin_exact_canonical_tls_destination_and_model_no_network(self):
-        privately_known={"APPROVED_PRIMARY_URL":"https://approved.invalid/v1","APPROVED_PRIMARY_MODEL":"authorized",
-            "LIVE_PRIMARY_ROUTE_PIN":sha256(b"https://approved.invalid:443/v1/chat/completions\nauthorized\n").hexdigest()}
+    def test_configured_protected_https_route_without_extra_pin_or_network(self):
+        fixture={"APPROVED_PRIMARY_URL":"https://approved.invalid/v1","APPROVED_PRIMARY_MODEL":"fixture-model"}
         with mock.patch("socket.socket",side_effect=AssertionError("network forbidden")):
-            t.selected_route(privately_known)
-            t.selected_route(privately_known|{"APPROVED_PRIMARY_URL":"https://approved.invalid:443/v1/chat/completions"})
-            for bad in ({"APPROVED_PRIMARY_URL":"https://different.invalid/v1"},
-                        {"APPROVED_PRIMARY_URL":"https://approved.invalid/v2"},
-                        {"APPROVED_PRIMARY_URL":"https://approved.invalid/v1?redirect=x"},
+            t.selected_route(fixture)
+            t.selected_route(fixture|{"APPROVED_PRIMARY_URL":"https://approved.invalid:443/v1/chat/completions"})
+            # This lane validates the configured HTTPS destination, not a separate historical fingerprint.
+            t.selected_route(fixture|{"APPROVED_PRIMARY_URL":"https://configured.invalid/v1"})
+            for bad in ({"APPROVED_PRIMARY_URL":"https://approved.invalid/v1?redirect=x"},
+                        {"APPROVED_PRIMARY_URL":"https://approved.invalid/v1#x"},
                         {"APPROVED_PRIMARY_URL":"http://approved.invalid/v1"},
+                        {"APPROVED_PRIMARY_URL":"https://approved.invalid:444/v1"},
                         {"APPROVED_PRIMARY_URL":"https://someone@approved.invalid/v1"},
-                        {"APPROVED_PRIMARY_MODEL":"different"},{"LIVE_PRIMARY_ROUTE_PIN":""}):
-                with self.assertRaises(ValueError):t.selected_route(privately_known|bad)
+                        {"APPROVED_PRIMARY_URL":"https://approved.invalid/v1/../"},
+                        {"APPROVED_PRIMARY_URL":"https://127.0.0.1/v1"},
+                        {"APPROVED_PRIMARY_URL":""},
+                        {"APPROVED_PRIMARY_MODEL":"contains a space"},{"APPROVED_PRIMARY_MODEL":""}):
+                with self.subTest(keys=tuple(bad)), self.assertRaises(ValueError):
+                    t.selected_route(fixture|bad)
 
     def test_unreviewed_input_cannot_reach_fetch_or_script(self):
         with mock.patch.object(t,"git",side_effect=AssertionError("Git must remain unused")):
