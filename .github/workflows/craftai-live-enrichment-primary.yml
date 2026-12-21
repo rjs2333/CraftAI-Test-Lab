@@ -61,7 +61,7 @@ jobs:
         if: success() && steps.check.outcome == 'success'
         env:
           LIVE_KEYLESS_STAGE: ${{ steps.stage.outcome }}
-          LIVE_EXACT_GRANT: ${{ secrets.MINEAI_LIVE_ENRICHMENT_SINGLE_RUN_GRANT }}
+          LIVE_KEYLESS_CHECK: ${{ steps.check.outcome }}
           APPROVED_PRIMARY_URL: ${{ secrets.MINEAI_PROTECTED_BASE_URL }}
           APPROVED_PRIMARY_MODEL: ${{ secrets.MINEAI_PROTECTED_MODEL }}
           APPROVED_PRIMARY_KEY: ${{ secrets.MINEAI_API_KEY }}
