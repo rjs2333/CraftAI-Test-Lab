@@ -33,6 +33,7 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 @Mod("craftai_p0_witness")
 public final class P0GameFixture {
     private static final String MODE = "p0_same_world";
+    private final boolean crossPack=System.getProperty("craftai.live.mode","").equals("cross_pack_thin");
     private final boolean requireModel=System.getProperty("craftai.live.mode","").equals("p0_real_model");
     private static final String COMPANION = "CraftP0QA";
     private final String nonce = System.getProperty("craftai.live.run", "");
@@ -47,9 +48,10 @@ public final class P0GameFixture {
     private boolean stopRequested;
     private P0WorkshopTail tail;
     private P0ProductRuntime runtime;
+    private CrossPackBench cross;
 
     public P0GameFixture() {
-        need((requireModel || MODE.equals(System.getProperty("craftai.live.mode")))
+        need((crossPack || requireModel || MODE.equals(System.getProperty("craftai.live.mode")))
                 && nonce.matches("[a-f0-9]{16}") && !location.isBlank(), "mode");
         NeoForge.EVENT_BUS.addListener(this::clientTick);
         NeoForge.EVENT_BUS.addListener(this::serverTick);
@@ -94,7 +96,7 @@ public final class P0GameFixture {
                 }
                 var settings = new LevelSettings(world, GameType.CREATIVE, false, Difficulty.PEACEFUL,
                         false, new GameRules(), WorldDataConfiguration.DEFAULT);
-                sceneDeadline = System.nanoTime() + 300_000_000_000L;
+                sceneDeadline = System.nanoTime() + (crossPack ? 480_000_000_000L : 300_000_000_000L);
                 entered = true;
                 System.out.println("P0_HOST open_world");
                 mc.createWorldOpenFlows().createFreshLevel(world, settings, new WorldOptions(291217L, false, false),
@@ -134,6 +136,16 @@ public final class P0GameFixture {
             need(ownerId.equals(owner.getUUID()) && owner.serverLevel() == level
                     && body.isAlive() && body.serverLevel() == level && body.resolveOwnerPlayer() == owner, "same_bind");
             if (clientBody == null) return;
+            if (crossPack) {
+                if (cross == null) cross = new CrossPackBench(server, owner, body, nonce, game);
+                if (cross.tick()) {
+                    need(server.saveEverything(true, true, true), "cross_save");
+                    cross.write();
+                    System.out.println("P0_HOST save_written");
+                    closing=true;
+                }
+                return;
+            }
             if (tail == null) {
                 // Start off the chest-to-machine axis so the existing line-of-sight checks
                 // are exercised without lining up both blocks in front of the companion.

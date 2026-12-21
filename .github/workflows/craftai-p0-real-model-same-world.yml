@@ -1,5 +1,12 @@
 name: Protected CraftAI P0 same-save model delivery
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      assay:
+        description: Select the existing P0 test or the separate thin recipe migration pair
+        type: choice
+        options: [p0, cross-pack-thin]
+        default: p0
 
 permissions: {}
 concurrency:
@@ -8,6 +15,10 @@ concurrency:
 
 jobs:
   approval:
+    name: >-
+      ${{ inputs.assay == 'cross-pack-thin'
+          && 'Approve two thin saves — up to 7 calls per save, 14 total'
+          || 'Approve one P0 save — up to 7 calls' }}
     if: >-
       github.repository == 'rjs2333/CraftAI-Test-Lab' &&
       github.ref == 'refs/heads/main' &&
@@ -17,11 +28,15 @@ jobs:
     permissions: {}
     environment: mineai-proof-approval
     steps:
-      - run: printf '%s\n' 'Approved single-save primary budget; this step calls no model.'
+      - name: State the approved scope without calling a model
+        run: >-
+          printf '%s\n' "${{ inputs.assay == 'cross-pack-thin'
+              && 'Approved two official-recipe thin saves, one per runner: up to 7 calls per save and 14 total. This step calls no model.'
+              || 'Approved one P0 save: up to 7 calls. This step calls no model.' }}"
 
   primary:
     needs: approval
-    if: success() && needs.approval.result == 'success' && github.run_attempt == 1
+    if: success() && needs.approval.result == 'success' && github.run_attempt == 1 && inputs.assay != 'cross-pack-thin'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -145,4 +160,121 @@ jobs:
           name: craftai-p0-protected-single-save-evidence
           path: ${{ runner.temp }}/p0-primary-evidence.json
           if-no-files-found: ${{ steps.native_game.outcome == 'success' && 'error' || 'warn' }}
+          retention-days: 7
+  cross_pack:
+    needs: approval
+    if: success() && needs.approval.result == 'success' && github.run_attempt == 1 && inputs.assay == 'cross-pack-thin'
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, target]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    environment: mineai-test
+    env:
+      LIVE_APPROVAL: ${{ needs.approval.result }}
+      P0_PRIMARY_ATTEMPT_CAP: '7'
+      CROSS_VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: 78af5cae10a184af2d9ffbb28530cba693bc33d3
+          path: .p0-product
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: 74bd041e0f448aa36547c1138e3b723f2d83f7bb
+          path: .p0-kit
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: rjs2333/CraftAI
+          ref: 2c61f63c0780485088d82d171978eda1c210a643
+          path: .p0-nbt
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          java-version: |
+            21
+            25
+          distribution: temurin
+      - name: Prepare existing software-rendering dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          required=(xvfb xauth xdotool x11-xserver-utils libgl1-mesa-dri mesa-vulkan-drivers)
+          installed() {
+            [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" == 'install ok installed' ]]
+          }
+          missing=()
+          for package in "${required[@]}"; do
+            if ! installed "$package"; then missing+=("$package"); fi
+          done
+          if (("${#missing[@]}" == 0)); then
+            echo 'PASS p0_render_dependencies already_installed'
+            exit 0
+          fi
+
+          # Only the runner image's signed Ubuntu archive is needed for these packages.
+          # Keep the runner's apt configuration and other repository lists untouched.
+          scratch="$(mktemp -d /tmp/craftai-ubuntu-apt.XXXXXXXX)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          chmod 0755 "$scratch"
+          mkdir "$scratch/empty"
+          keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+          test -r "$keyring"
+          for suite in noble noble-updates noble-security; do
+            printf 'deb [signed-by=%s] http://us-west-2.ec2.archive.ubuntu.com/ubuntu %s main universe\n' \
+              "$keyring" "$suite"
+          done > "$scratch/ubuntu.list"
+          apt_options=(-o "Dir::Etc::sourcelist=$scratch/ubuntu.list" -o "Dir::Etc::sourceparts=$scratch/empty"
+                       -o APT::Get::List-Cleanup=0 -o Acquire::Languages=none)
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends -- "${missing[@]}"
+          for package in "${missing[@]}"; do installed "$package"; done
+          echo 'PASS p0_render_dependencies installed'
+
+      - name: Test the blind contract and keyless display
+        id: cross_isolate
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${RUNNER_DEBUG:-0}" != '1' && "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]
+          [[ "$GITHUB_REF" == 'refs/heads/main' && "$GITHUB_RUN_ATTEMPT" == '1' ]]
+          [[ "$GITHUB_SHA" == "$GITHUB_WORKFLOW_SHA" && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$LIVE_APPROVAL" == 'success' && "$P0_PRIMARY_ATTEMPT_CAP" == '7' ]]
+          [[ ! -v APPROVED_PRIMARY_URL && ! -v APPROVED_PRIMARY_MODEL && ! -v APPROVED_PRIMARY_KEY ]]
+          [[ "$(git -C .p0-product rev-parse 'HEAD^{tree}')" == '39cd835dbbd681dad0af04cbee3a043c00466964' ]]
+          /usr/bin/python3 -B -m unittest discover -s qa/cross-pack-blind -p 'test_*.py'
+          exec /usr/bin/python3 -IB -c 'import runpy,sys; sys.path.insert(0,"qa/p0-same-world"); runpy.run_path("qa/p0-same-world/run-github.py",run_name="__main__")' --isolation-preflight \
+            --product "$PWD/.p0-product" --kit "$PWD/.p0-kit" --nbt "$PWD/.p0-nbt" \
+            --tmp "$RUNNER_TEMP" --report "$RUNNER_TEMP/cross-pack-$CROSS_VARIANT.json"
+      - name: Run one native thin save with the existing protected primary
+        id: cross_game
+        if: success() && steps.cross_isolate.outcome == 'success'
+        env:
+          P0_ISOLATION_PREFLIGHT: ${{ steps.cross_isolate.outcome }}
+          APPROVED_PRIMARY_URL: ${{ secrets.MINEAI_PROTECTED_BASE_URL }}
+          APPROVED_PRIMARY_MODEL: ${{ secrets.MINEAI_PROTECTED_MODEL }}
+          APPROVED_PRIMARY_KEY: ${{ secrets.MINEAI_API_KEY }}
+        shell: bash
+        run: |
+          exec /usr/bin/timeout --kill-after=15s 32m /usr/bin/python3 -IB -c 'import runpy,sys; sys.path.insert(0,"qa/cross-pack-blind"); runpy.run_path("qa/cross-pack-blind/run_thin.py",run_name="__main__")' \
+            --variant "$CROSS_VARIANT" --product "$PWD/.p0-product" --kit "$PWD/.p0-kit" --nbt "$PWD/.p0-nbt" \
+            --tmp "$RUNNER_TEMP" --report "$RUNNER_TEMP/cross-pack-$CROSS_VARIANT.json"
+      - name: Upload the fixed-schema thin comparison evidence
+        if: ${{ !cancelled() && (steps.cross_game.outcome == 'success' || steps.cross_game.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: craftai-cross-pack-thin-${{ matrix.variant }}
+          path: ${{ runner.temp }}/cross-pack-${{ matrix.variant }}.json
+          if-no-files-found: ${{ steps.cross_game.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
