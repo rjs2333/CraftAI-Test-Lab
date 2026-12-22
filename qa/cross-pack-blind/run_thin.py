@@ -149,7 +149,8 @@ def run(args):
         if memory:
             from memory_close import close as close_memory
             require(model.fresh_sessions==4,"cross_memory_four_fresh_contexts")
-            result=close_memory(kit,stage,game,nonce,proof,model.calls,model.attempts,scripted=scripted)
+            result=close_memory(kit,stage,game,nonce,proof,model.calls,model.attempts,scripted=scripted,
+                                protocol_corrections=model.protocol_corrections)
             with args.report.open("x") as out:
                 json.dump(result|{"provider_identity_verified":not scripted,"product_digest":p0.digest(product),
                     "witness_digest":p0.digest(witness)},out,ensure_ascii=False,indent=2);out.write("\n")
@@ -173,6 +174,7 @@ def run(args):
                 json.dump({"scope":"scripted_native_rehearsal" if scripted else "same_save_true_model_recipe_memory",
                     "result":"unverified","reason":code,"normal_shutdown":quiet,
                     "save_verified":False,"model_http_attempts":model.attempts,
+                    "protocol_correction_http_attempts":model.protocol_corrections,
                     "fresh_contexts_started":model.fresh_sessions,"accepted_tool_decisions":len(model.calls)},out)
                 out.write("\n")
         raise

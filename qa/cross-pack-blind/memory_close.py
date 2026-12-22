@@ -30,11 +30,13 @@ def ordered_slices(events):
     return groups
 
 
-def grade(events,calls,attempts,note,*,scripted=False):
+def grade(events,calls,attempts,note,*,scripted=False,protocol_corrections=0):
     check=TRUTH["target"]
     old_id=check["recipe"]
     require(type(events) is list and len(events)<180 and len(calls)<=MAX and len(calls)>=9
-            and (scripted and attempts==0 or not scripted and attempts==len(calls)),"memory_attempt_budget")
+            and type(protocol_corrections) is int and 0<=protocol_corrections<=1
+            and (scripted and attempts==protocol_corrections==0
+                 or not scripted and attempts==len(calls)+protocol_corrections<=MAX),"memory_attempt_budget")
     require([k for k,*_ in calls]==list(range(1,len(calls)+1)),"memory_attempt_order")
     mapped=[(a,f"call{n}","recipe_lookup" if op=="lookup" else op) for n,a,op in calls if op!="finish"]
     require([(e["arm"],e["call"],e["op"]) for e in events if e["k"]=="model_tool"]==mapped
@@ -135,7 +137,8 @@ def grade(events,calls,attempts,note,*,scripted=False):
           s["used_verified_note_without_live_recipe_lookup"] for s in (w1,w2))
     net=(2*cold["lookup_steps"]-w1["lookup_steps"]-w2["lookup_steps"]-len(write_calls)) if earns else None
     return {"scope":"scripted_native_rehearsal" if scripted else "same_save_true_model_recipe_memory",
-            "model_http_attempts":attempts,"record_calls":len(write_calls),
+            "model_http_attempts":attempts,"protocol_correction_http_attempts":protocol_corrections,
+            "record_calls":len(write_calls),
             "fresh_contexts":len(ARMS),"note_written_in_trial":bool(saves),
             "net_retrieval_steps_using_one_cold_baseline":net,
             "self_authored_recipe_reused_twice":earns and not scripted,
@@ -143,7 +146,7 @@ def grade(events,calls,attempts,note,*,scripted=False):
             "cases":scores}
 
 
-def close(kit,stage,game,nonce,shutdown,calls,attempts,*,scripted=False):
+def close(kit,stage,game,nonce,shutdown,calls,attempts,*,scripted=False,protocol_corrections=0):
     sys.path[:0]=[str(kit),str(stage)]
     from client_session import proof_present
     from read_native import nbt,not_locked
@@ -188,5 +191,5 @@ def close(kit,stage,game,nonce,shutdown,calls,attempts,*,scripted=False):
             and m.get("items",[])==[]
             and all(item_count(p["Inventory"],target[k])==0 for k in ("input","output")) and not_locked(lock),
             "memory_saved_actor_or_machine")
-    return grade(ev["events"],calls,attempts,note,scripted=scripted) | {
+    return grade(ev["events"],calls,attempts,note,scripted=scripted,protocol_corrections=protocol_corrections) | {
         "normal_shutdown":True,"save_verified":True,"independently_saved_chest_counts":saved}

@@ -3,10 +3,12 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from blind_score import TRUTH
 from memory_close import grade
-from memory_provider import ARMS, NAME, model_choice, request_row, w
+from memory_provider import ARMS, MAX, NAME, CORRECT, MemoryLane, model_choice, request_row, w
+from real_model_isolation import PROOF
 from stage_fixture import fixture
 
 
@@ -76,6 +78,20 @@ class IndependentReceiptContract(unittest.TestCase):
         self.assertEqual([r["cases"][x]["fed"] for x in ARMS],[6,6,6,8])
         self.assertEqual([r["cases"][x]["lookup_steps"] for x in ARMS],[2,1,1,2])
 
+    def test_shape_correction_is_counted_as_http_not_a_game_action(self):
+        e,c,n=witness()
+        actual=len(c)+1
+        r=grade(e,c,actual,n,protocol_corrections=1)
+        self.assertEqual(r["model_http_attempts"],actual)
+        self.assertEqual(r["protocol_correction_http_attempts"],1)
+        self.assertEqual(r["net_retrieval_steps_using_one_cold_baseline"],1)
+        with self.assertRaisesRegex(ValueError,"memory_attempt_budget"):
+            grade(e,c,actual,n)
+        with self.assertRaisesRegex(ValueError,"memory_attempt_budget"):
+            grade(e,c,actual+1,n,protocol_corrections=2)
+        with self.assertRaisesRegex(ValueError,"memory_attempt_budget"):
+            grade(e,c,0,n,scripted=True,protocol_corrections=1)
+
     def test_direct_cold_lookup_can_be_faster_after_record_cost(self):
         e,c,n=witness(cold_two=False)
         self.assertEqual(grade(e,c,len(c),n)["net_retrieval_steps_using_one_cold_baseline"],-1)
@@ -130,6 +146,101 @@ class MemoryProtocol(unittest.TestCase):
         with self.assertRaisesRegex(w.Rejected,"cross_memory_model_action_wrong_time"):
             model_choice("tool_calls",call("record"),False)
         self.assertEqual(model_choice("tool_calls",call("inspect")|{"content":"看看先"},False)[1]["action"],"inspect")
+
+    @staticmethod
+    def _call(op,call_id="shape-test",**kwargs):
+        return {"id":call_id,"type":"function","function":{"name":NAME,
+                "arguments":json.dumps({"action":op,**kwargs})}}
+
+    def _lane(self,tmp,replies):
+        home=Path(tmp)
+        seen=[]
+        row=lambda finish,msg: {"model":"model-test","usage":{"prompt_tokens":100,"completion_tokens":10},
+             "choices":[{"finish_reason":finish,"message":{"role":"assistant",**msg}}]}
+        def transport(host,path,key,body):
+            self.assertEqual(host,"example.invalid")
+            seen.append(w.parse(body))
+            reply=replies.pop(0)
+            if isinstance(reply,Exception):
+                raise reply
+            return row(*reply)
+        env={"APPROVED_PRIMARY_URL":"https://example.invalid/v1","APPROVED_PRIMARY_MODEL":"model-test",
+             "APPROVED_PRIMARY_KEY":"fake-token-only"}
+        lane=MemoryLane(home,home,env)
+        lane.transport=transport
+        return lane,seen
+
+    def test_noncanonical_finish_keeps_a_valid_single_call_only(self):
+        msg={"tool_calls":[self._call("inspect")],"content":"先看看"}
+        self.assertEqual(model_choice("stop",msg,False)[1]["action"],"inspect")
+        with self.assertRaisesRegex(w.Rejected,"cross_memory_model_non_tool_finish"):
+            model_choice("length",msg,False)
+        with self.assertRaisesRegex(w.Rejected,"cross_memory_model_tool_array"):
+            model_choice("tool_calls",{"tool_calls":{}},False)
+        with self.assertRaisesRegex(w.Rejected,"cross_memory_model_tool_multiple"):
+            model_choice("stop",{"tool_calls":[self._call("record"),self._call("record","b")]},True)
+
+    def test_turn_recovers_empty_premature_stop_and_parallel(self):
+        state=[{"role":"system","content":"原始指令"},{"role":"user","content":"原始目标"}]
+        dangerous_in_fixture=self._call("make","not-executed",item="mc:raw_iron",count=8)
+        for malformed in [("tool_calls",{"tool_calls":[]}),
+                          ("tool_calls",{"tool_calls":[self._call("inspect"),dangerous_in_fixture]}),
+                          ("stop",{"content":"该文字不能进入下轮"})]:
+            with self.subTest(malformed=malformed[0]), tempfile.TemporaryDirectory() as tmp:
+                lane,seen=self._lane(tmp,[malformed,("tool_calls",{"tool_calls":[self._call("inspect")]})])
+                self.assertEqual(lane.model_turn(state,False)[1]["action"],"inspect")
+                self.assertEqual((lane.attempts,lane.protocol_corrections),(2,1))
+                self.assertEqual(seen[0]["messages"],state)
+                self.assertEqual(seen[1]["messages"],[{"role":"system","content":"原始指令 "+CORRECT},state[1]])
+                self.assertNotIn("not-executed",str(seen))
+                self.assertNotIn("该文字不能进入下轮",str(seen))
+
+    def test_native_boundary_gets_only_the_validated_action(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lane,seen=self._lane(tmp,[
+                ("tool_calls",{"tool_calls":[self._call("make",item="mc:raw_iron",count=8),self._call("inspect","b")]}),
+                ("tool_calls",{"tool_calls":[self._call("lookup",item="mc:raw_iron")]}),
+            ])
+            lane.path.mkdir()
+            (lane.root/"native-isolation-ok").write_bytes(PROOF)
+            state={"machine":"native","energy":10,"bag":{"mc:raw_iron":8},"input":0,"output":{},"chest":0}
+            w.save(lane.path/"request-1.json",w.canonical(dict(id=1,state=state,last_result={},arm="cold",after_delivery=False)))
+            def end_after_lookup(src,dst):
+                original_replace(src,dst)
+                lane.done.set()
+            original_replace=Path.replace
+            with patch("memory_provider.Path.replace",autospec=True,side_effect=end_after_lookup):
+                lane.loop()
+            self.assertIsNone(lane.error)
+            self.assertEqual(lane.calls,[(1,"cold","lookup")])
+            self.assertEqual(w.parse((lane.path/"response-1.json").read_bytes()),
+                             {"id":1,"action":"lookup","item":"mc:raw_iron","count":0})
+            self.assertEqual(len(seen),2)
+
+    def test_no_repeat_over_cap_or_late_and_no_transport_retries(self):
+        state=[{"role":"system","content":"test"}]
+        for mode in ("spent","cap","late","transport","bad_arguments","refusal"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                reply=("tool_calls",{"tool_calls":[]})
+                if mode=="transport":
+                    reply=w.Rejected("one_primary_attempt_not_delivered_or_unconfirmed")
+                if mode=="bad_arguments":
+                    reply=("tool_calls",{"tool_calls":[self._call("lookup",item="unqualified")]})
+                if mode=="refusal":
+                    reply=("stop",{"refusal":"拒绝"})
+                lane,seen=self._lane(tmp,[reply])
+                if mode=="spent":lane.protocol_corrections=1
+                if mode=="cap":lane.attempts=MAX-1
+                with patch("memory_provider.time.monotonic",side_effect=[0,15 if mode=="late" else 0]):
+                    with self.assertRaises(w.Rejected):
+                        lane.model_turn(state,False)
+                self.assertEqual(len(seen),1)
+
+    def test_optional_plain_end_models_no_action_and_no_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lane,seen=self._lane(tmp,[("stop",{"content":"交好了","tool_calls":[]})])
+            self.assertEqual(lane.model_turn([{"role":"system","content":"test"}],True)[1]["action"],"finish")
+            self.assertEqual((lane.attempts,lane.protocol_corrections,len(seen)),(1,0,1))
 
     def test_subject_observations_make_stale_vs_fresh_explicit(self):
         with tempfile.TemporaryDirectory() as output:
