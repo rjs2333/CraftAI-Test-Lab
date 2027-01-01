@@ -35,7 +35,8 @@ final class FrameTest {
         ticks++;
         if (ticks == 400) {
             capture(mc, "world.png");
-        } else if (ticks == 460 && written == 1) {
+        } else if (ticks >= 460 && inventory == null && written == 1) {
+            ticks = 460;
             Class<?> view = Class.forName("net.minecraft.client.gui.screens.inventory.InventoryScreen");
             inventory = view.getConstructor(Class.forName("net.minecraft.world.entity.player.Player"))
                     .newInstance(player);

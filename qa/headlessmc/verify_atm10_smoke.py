@@ -25,6 +25,9 @@ elif mode == "saved":
         fail(reason)
     log = (run / "logs" / "latest.log").read_text(errors="replace")
     if "NeoForge mod loading, version 21.1.268, for MC 1.21.1" not in log:
+        detected = re.search(r"NeoForge mod loading, version ([0-9.]+),", log)
+        if detected:
+            print("Observed NeoForge", detected[1], file=sys.stderr)
         fail("expected_pinned_neoforge_not_observed")
     if "Starting integrated minecraft server version 1.21.1" not in log:
         fail("integrated_world_not_observed")

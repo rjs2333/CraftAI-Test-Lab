@@ -76,7 +76,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         uses: headlesshq/mc-runtime-test@1b891c928eeadfcff3009fbb169b11e15bfd29b5
         with:
-          mc: '1.21.1'
+          # Pinned action passes both positional arguments to HMC install and launch.
+          mc: '1.21.1 21.1.268'
           java: '21'
           modloader: neoforge
           mc-runtime-test: none
@@ -88,8 +89,11 @@ jobs:
       - name: Require saved world and clean shutdown evidence
         run: |
           set -eo pipefail
-          python3 qa/headlessmc/verify_atm10_smoke.py run saved | tee result.json
+          python3 qa/headlessmc/verify_atm10_smoke.py run saved > result.json.tmp
+          mv result.json.tmp result.json
+          cat result.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && hashFiles('run/screenshots/world.png') != '' }}
         with:
           name: atm10-client-evidence
           retention-days: 3
