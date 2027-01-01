@@ -76,8 +76,8 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         uses: headlesshq/mc-runtime-test@1b891c928eeadfcff3009fbb169b11e15bfd29b5
         with:
-          # Pinned action passes both positional arguments to HMC install and launch.
-          mc: '1.21.1 21.1.268'
+          # HMC takes the NeoForge build suffix (268 for 21.1.268) after the MC version.
+          mc: '1.21.1 268'
           java: '21'
           modloader: neoforge
           mc-runtime-test: none
