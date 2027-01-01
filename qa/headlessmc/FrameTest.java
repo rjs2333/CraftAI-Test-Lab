@@ -32,6 +32,8 @@ final class FrameTest {
         }
 
         // Give software rendering time to draw the terrain, then exercise the real inventory UI.
+        if (ticks == 0 && new File((File) minecraft.getField("gameDirectory").get(mc), "trial.enabled").exists()
+                && !(boolean) Class.forName("ourscraft.trial.Trial").getMethod("ready").invoke(null)) return false;
         ticks++;
         if (ticks == 400) {
             capture(mc, "world.png");

@@ -7,6 +7,20 @@ on:
       - 'qa/headlessmc/verify_atm10_smoke.py'
       - 'qa/headlessmc/FrameTest.java'
   workflow_dispatch:
+    inputs:
+      scenario:
+        type: choice
+        options: [stock, companion, world]
+        default: stock
+        description: Stock client, public companion protocol or protected World integration
+      product:
+        description: Reviewed ourscraft commit (40 hex)
+        type: string
+        default: '98098224b08e0c1355120ad3a3d29a5b9815d212'
+      plugin:
+        description: Approved plugin SHA paired with product in qa/headlessmc/approved-world.txt (world only)
+        type: string
+        default: '3ecc3d6a8dd2a6bff888ca54778702c54da847d4'
 permissions:
   contents: read
 concurrency:
@@ -15,11 +29,65 @@ concurrency:
 jobs:
   neoforge-client:
     runs-on: ubuntu-24.04
-    timeout-minutes: 42
+    if: github.repository == 'rjs2333/CraftAI-Test-Lab'
+    timeout-minutes: 48
+    environment: ${{ inputs.scenario == 'world' && 'mineai-test' || '' }}
+    env:
+      SCENARIO: ${{ inputs.scenario || 'stock' }}
+      PRODUCT: ${{ inputs.product }}
+      PLUGIN: ${{ inputs.plugin }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+      - name: Check trusted inputs
+        run: |
+          case "$SCENARIO" in
+            stock) exit 0 ;;
+            companion) ;;
+            world)
+              [[ "$GITHUB_REF" == refs/heads/main && "$PLUGIN" =~ ^[0-9a-f]{40}$ ]]
+              grep -Fxq -- "$PRODUCT $PLUGIN" qa/headlessmc/approved-world.txt
+              ;;
+            *) exit 1 ;;
+          esac
+          [[ "$PRODUCT" =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        if: env.SCENARIO != 'stock'
+        with:
+          repository: rjs2333/ourscraft
+          ref: ${{ inputs.product }}
+          path: product
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        if: env.SCENARIO == 'world'
+        with:
+          repository: rjs2333/ourscraft-World
+          ref: ${{ inputs.plugin }}
+          path: plugin
+          fetch-depth: 1
+          token: ${{ secrets.CRAFTAI_WORLD_READ_TOKEN }}
+          persist-credentials: false
+      - name: Check protected checkout before executing any candidate code
+        if: env.SCENARIO == 'world'
+        run: test "$(git -C plugin rev-parse HEAD)" = "$PLUGIN"
+      - name: Check inventory receipt rules
+        if: env.SCENARIO != 'stock'
+        run: node --test qa/headlessmc/receipts.test.mjs
+      - name: Build the exact product and stage the companion adapter
+        if: env.SCENARIO != 'stock'
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export CRAFTAI_INPUTS="$(mktemp -d)"
+          test "$(git -C product rev-parse HEAD)" = "$PRODUCT"
+          # Only build commits published on this project's own branches, never a fork-only ref.
+          git -C product branch -r --contains HEAD | grep -q 'origin/'
+          (cd product && python3 -B ci/prepare-sdk-inputs.py "$CRAFTAI_INPUTS" && python3 -B check all)
+          python3 qa/headlessmc/compile_trial.py product "$CRAFTAI_INPUTS" "$RUNNER_TEMP/trial-classes"
+          cp "$CRAFTAI_INPUTS"/game/mods/mineai-*.jar product/build/
       - name: Stage pinned official ATM10 client pack
         shell: bash
         run: |
@@ -71,6 +139,15 @@ jobs:
           "$JAVA_HOME/bin/javac" --release 21 -d "$fixture/classes" "$fixture/McRuntimeTest.java" qa/headlessmc/FrameTest.java
           "$JAVA_HOME/bin/jar" uf run/mods/ci-smoke.jar -C "$fixture/classes" .
           printf '\noverrideWidth:1280\noverrideHeight:720\nrenderDistance:6\nsimulationDistance:5\nguiScale:2\n' >> run/options.txt
+      - name: Launch the isolated inventory probe
+        if: env.SCENARIO != 'stock'
+        run: |
+          set -euo pipefail
+          cp product/build/{mineai-,worksite-observer-}*.jar run/mods/
+          "$JAVA_HOME/bin/jar" uf run/mods/ci-smoke.jar -C "$RUNNER_TEMP/trial-classes" .
+          test ! -e run/config/numen/mcp_server.json
+          touch run/trial.enabled
+          node qa/headlessmc/probe.mjs > "$RUNNER_TEMP/probe.log" 2>&1 < /dev/null &
       - name: Run upstream CI client fixture
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -92,6 +169,13 @@ jobs:
           python3 qa/headlessmc/verify_atm10_smoke.py run saved > result.json.tmp
           mv result.json.tmp result.json
           cat result.json
+      - name: Identify failed trial stage without exporting logs
+        if: failure() && env.SCENARIO != 'stock'
+        run: |
+          for stage in enabled ready first changed done closed failed; do
+            if test -f "run/trial.$stage"; then echo "Reached $stage"; fi
+          done
+          if grep -qxE 'start|connect|first|second' run/trial.failed; then cat run/trial.failed; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && hashFiles('run/screenshots/world.png') != '' }}
         with:
