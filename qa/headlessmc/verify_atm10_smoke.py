@@ -1,5 +1,6 @@
-"""Check inputs and actual integrated world without uploading raw evidence."""
+"""Check the pack, integrated world, saved chunks and named client captures."""
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -33,9 +34,20 @@ elif mode == "saved":
     staged_present = sum(f.name.casefold() in found for f in files)
     if staged_present < 400:
         fail("mod_presence_threshold_not_met")
+    captures = [run / "screenshots" / name for name in ("world.png", "inventory.png")]
+    for capture in captures:
+        if not capture.is_file() or capture.is_symlink():
+            fail("missing_" + capture.name)
+        with capture.open("rb") as image:
+            if image.read(8) != b"\x89PNG\r\n\x1a\n":
+                fail("invalid_" + capture.name)
+    if captures[0].read_bytes() == captures[1].read_bytes():
+        fail("identical_frames")
     count = len(files) - int((run / "mods" / "ci-smoke.jar").is_file())
     print(json.dumps({"atm10":"8.7","neoforge":"21.1.268","pack_jars_staged":count,
                       "staged_jars_seen_by_loader":staged_present,"local_player_joined":True,
-                      "new_world":1,"saved_chunks":True,"clean_exit":True}))
+                      "new_world":1,"saved_chunks":True,"clean_exit":True,
+                      "screenshots":[p.name for p in captures],
+                      "run_id":os.environ.get("GITHUB_RUN_ID"),"commit":os.environ.get("GITHUB_SHA")}))
 else:
     fail("unknown_gate")
