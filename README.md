@@ -39,6 +39,12 @@ python -B -X utf8 qa/p0-same-world/score.py events.json
 
 ## 在 CI 中复核
 
+### 测大肥鱼能否读到 ATM10 里的变化
+
+在 [ATM10 客户端工作流](https://github.com/rjs2333/CraftAI-Test-Lab/actions/workflows/atm10-87-headlessmc-smoke.yml) 选 **Run workflow → main → world**。用默认版本，或从[已审查的版本组合](qa/headlessmc/approved-world.txt)选一行，依次填写 `product`（模组）和 `plugin`（World）。要立即测模组分支，选 `companion` 并填上新提交的 40 位编号；这条路径不加载 World。
+
+看同次运行的 `atm10-client-evidence/result.json`：确认 `scenario` 和版本，再看同伴的铁锭是否从 5 变成 12、离 32 个还差的数量是否从 27 变成 20。两张截图分别展示世界和玩家背包；同伴的读数以回执为准。[场景与排查](qa/headlessmc/README.md#同伴回归)
+
 ### 只测 ATM10 8.7 客户端
 
 有仓库写权限的维护者可在浏览器打开[客户端工作流](https://github.com/rjs2333/CraftAI-Test-Lab/actions/workflows/atm10-87-headlessmc-smoke.yml)，点 **Run workflow**，分支选 `main`，确认一次即可。手机上看不到按钮时可切换到桌面版网站。也可改用已登录的 GitHub CLI：
